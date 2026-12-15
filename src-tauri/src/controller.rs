@@ -28,7 +28,15 @@ pub enum Msg {
     Hotkey(Action),
     /// Tray item / `nixon --toggle`: start or stop a hands-free session.
     Toggle,
+    /// The start of hotkey session `n` survived [`CONFIRM_DELAY`]: show it and prepare the LLM.
+    Confirm(u64),
 }
+
+/// A hold/command chord is only shown (pill, start sound) and the LLM spawned once it has been
+/// held this long, so shortcuts that share its modifiers (Ctrl+Alt+T, Ctrl+Win+D...) don't
+/// flash the pill or start `claude`. The mic records from the first instant regardless.
+const CONFIRM_DELAY: Duration = Duration::from_millis(200);
+static START_GEN: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
 pub struct Controller {
@@ -54,25 +62,55 @@ enum Step {
     Stop,
     Cancel,
     Ignore,
+    Confirm(u64),
 }
 
-fn step(msg: Msg, active: bool) -> Step {
-    match (msg, active) {
-        (Msg::Toggle, false) => Step::Start(Mode::HandsFree),
-        (Msg::Toggle, true) => Step::Stop,
-        // A hotkey press during a tray/--toggle session is ignored; its release stops it.
-        (Msg::Hotkey(Action::Start(m)), false) => Step::Start(m),
-        (Msg::Hotkey(Action::Upgrade(m)), true) => Step::Remode(m),
-        (Msg::Hotkey(Action::Stop), true) => Step::Stop,
-        (Msg::Hotkey(Action::Cancel), true) => Step::Cancel,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Running {
+    No,
+    ByHotkey,
+    /// Started from the tray or `nixon --toggle`; the hotkey machine doesn't know about it.
+    ByToggle,
+}
+
+fn step(msg: Msg, running: Running) -> Step {
+    use Running::*;
+    match (msg, running) {
+        (Msg::Confirm(n), ByHotkey | ByToggle) => Step::Confirm(n),
+        (Msg::Toggle, No) => Step::Start(Mode::HandsFree),
+        (Msg::Toggle, _) => Step::Stop,
+        (Msg::Hotkey(Action::Start(m)), No) => Step::Start(m),
+        (Msg::Hotkey(Action::Upgrade(m)), ByHotkey) => Step::Remode(m),
+        (Msg::Hotkey(Action::Stop), ByHotkey) => Step::Stop,
+        (Msg::Hotkey(Action::Cancel), ByHotkey) => Step::Cancel,
+        // During a toggle session a hotkey press is ignored and its release (long hold = Stop,
+        // quick tap = Cancel) stops and keeps the recording: the user means "I'm done".
+        (Msg::Hotkey(Action::Stop | Action::Cancel), ByToggle) => Step::Stop,
         _ => Step::Ignore,
     }
 }
 
 struct Active {
     mode: Mode,
-    session: Session,
+    gen: u64,
+    ctx: AppContext,
+    nearby: Option<NearbyRead>,
     engine: Arc<Engine>,
+    /// `None` until confirmed (see [`CONFIRM_DELAY`]).
+    session: Option<Session>,
+}
+
+impl Active {
+    fn confirm(&mut self, app: &AppHandle) {
+        if self.session.is_some() {
+            return;
+        }
+        set_pill(app, PillState::recording(self.mode));
+        // Waits at most the field-read budget (measured from hotkey-down).
+        self.ctx.nearby_text = self.nearby.take().and_then(NearbyRead::wait);
+        // Pre-spawns the LLM while the user speaks.
+        self.session = Some(self.engine.begin(self.mode, self.ctx.clone()));
+    }
 }
 
 /// Bumped on every pill change so a delayed "back to idle" never hides a newer state.
@@ -108,9 +146,26 @@ pub fn spawn(app: AppHandle, rx: Receiver<Msg>) {
         .spawn(move || {
             let recorder = audio_capture::Recorder::default();
             let mut active: Option<Active> = None;
+            let mut by_toggle = false;
             for msg in rx {
-                match step(msg, active.is_some()) {
-                    Step::Start(mode) => active = start(&app, &recorder, mode),
+                let running = match (&active, by_toggle) {
+                    (None, _) => Running::No,
+                    (Some(_), false) => Running::ByHotkey,
+                    (Some(_), true) => Running::ByToggle,
+                };
+                let toggle_msg = matches!(msg, Msg::Toggle);
+                match step(msg, running) {
+                    Step::Start(mode) => {
+                        // Hands-free (double-tap or toggle) is deliberate: show it at once.
+                        let deferred = !toggle_msg && mode != Mode::HandsFree;
+                        active = start(&app, &recorder, mode, deferred);
+                        by_toggle = toggle_msg;
+                    }
+                    Step::Confirm(n) => {
+                        if let Some(a) = active.as_mut().filter(|a| a.gen == n) {
+                            a.confirm(&app)
+                        }
+                    }
                     Step::Remode(mode) => {
                         if let Some(a) = active.as_mut() {
                             remode(&app, a, mode)
@@ -134,11 +189,16 @@ pub fn spawn(app: AppHandle, rx: Receiver<Msg>) {
         .expect("spawn controller thread");
 }
 
-fn start(app: &AppHandle, recorder: &audio_capture::Recorder, mode: Mode) -> Option<Active> {
+fn start(
+    app: &AppHandle,
+    recorder: &audio_capture::Recorder,
+    mode: Mode,
+    deferred: bool,
+) -> Option<Active> {
     let st = app.state::<AppState>();
     let settings = st.settings();
     // Context first: it must describe the app the user is dictating into.
-    let mut ctx = active_window::capture();
+    let ctx = active_window::capture();
     // Always taken, so an insertion from before learning was turned off is never checked.
     let pending = st.edits.take().filter(|_| settings.learn_from_edits);
     let nearby = field_text::on_hotkey_down(
@@ -153,16 +213,25 @@ fn start(app: &AppHandle, recorder: &audio_capture::Recorder, mode: Mode) -> Opt
     });
     match recorder.start(settings.microphone.as_deref(), sink) {
         Ok(()) => {
-            set_pill(app, PillState::recording(mode));
-            // Recording already runs; this waits at most NEARBY_BUDGET for the field read.
-            ctx.nearby_text = nearby.and_then(NearbyRead::wait);
-            let engine = st.engine();
-            let session = engine.begin(mode, ctx); // pre-spawns the LLM while the user speaks
-            Some(Active {
+            let gen = START_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+            let mut a = Active {
                 mode,
-                session,
-                engine,
-            })
+                gen,
+                ctx,
+                nearby,
+                engine: st.engine(),
+                session: None,
+            };
+            if deferred {
+                let ctl = st.controller.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(CONFIRM_DELAY);
+                    ctl.send(Msg::Confirm(gen));
+                });
+            } else {
+                a.confirm(app);
+            }
+            Some(a)
         }
         Err(e) => {
             log::error!("{e}");
@@ -173,18 +242,20 @@ fn start(app: &AppHandle, recorder: &audio_capture::Recorder, mode: Mode) -> Opt
 }
 
 fn remode(app: &AppHandle, a: &mut Active, mode: Mode) {
-    if (mode == Mode::Command) != (a.mode == Mode::Command) {
-        // Command mode needs a different LLM system prompt: re-prepare.
-        let ctx = a.session.ctx.clone();
-        a.session = a.engine.begin(mode, ctx);
-    } else {
-        a.session.mode = mode;
-    }
+    let reprepare = (mode == Mode::Command) != (a.mode == Mode::Command);
     a.mode = mode;
+    match a.session.as_mut() {
+        // Not confirmed yet: confirm() will prepare for the new mode.
+        None => return,
+        // Command mode needs a different LLM system prompt: re-prepare.
+        Some(_) if reprepare => a.session = Some(a.engine.begin(mode, a.ctx.clone())),
+        Some(s) => s.mode = mode,
+    }
     set_pill(app, PillState::recording(mode));
 }
 
-fn stop(app: &AppHandle, recorder: &audio_capture::Recorder, a: Active) {
+fn stop(app: &AppHandle, recorder: &audio_capture::Recorder, mut a: Active) {
+    a.confirm(app);
     let clip = recorder.stop().unwrap_or_default();
     set_pill(app, PillState::processing(a.mode));
     let app = app.clone();
@@ -197,18 +268,20 @@ fn stop(app: &AppHandle, recorder: &audio_capture::Recorder, a: Active) {
 
 fn process(app: &AppHandle, a: Active, clip: AudioClip) {
     let st = app.state::<AppState>();
-    let ctx = a.session.ctx.clone();
+    let ctx = a.ctx.clone();
+    let session = a.session.expect("stop() confirms the session");
     let mut input = SystemInput::new(st.hotkeys.clone());
     let result = match a.mode {
         Mode::Command => {
-            let selection = insert::capture_selection(&mut input);
+            let combo = insert::paste_combo(&ctx.process, &ctx.window_title);
+            let selection = insert::capture_selection(&mut input, combo);
             a.engine
-                .finish_command(a.session, &clip, selection.as_deref())
+                .finish_command(session, &clip, selection.as_deref())
                 .map(|o| (o, "command"))
         }
         _ => a
             .engine
-            .finish_dictation(a.session, &clip)
+            .finish_dictation(session, &clip)
             .map(|o| (o, "dictation")),
     };
     let (outcome, kind) = match result {
@@ -387,26 +460,38 @@ mod tests {
 
     #[test]
     fn toggle_starts_and_stops_hands_free() {
-        assert_eq!(step(Msg::Toggle, false), Step::Start(Mode::HandsFree));
-        assert_eq!(step(Msg::Toggle, true), Step::Stop);
+        assert_eq!(step(Msg::Toggle, Running::No), Step::Start(Mode::HandsFree));
+        assert_eq!(step(Msg::Toggle, Running::ByToggle), Step::Stop);
     }
 
     #[test]
     fn hotkey_actions() {
         let a = |x| Msg::Hotkey(x);
         assert_eq!(
-            step(a(Action::Start(Mode::Command)), false),
+            step(a(Action::Start(Mode::Command)), Running::No),
             Step::Start(Mode::Command)
         );
-        assert_eq!(step(a(Action::Start(Mode::PushToTalk)), true), Step::Ignore);
         assert_eq!(
-            step(a(Action::Upgrade(Mode::Command)), true),
+            step(a(Action::Start(Mode::PushToTalk)), Running::ByHotkey),
+            Step::Ignore
+        );
+        assert_eq!(
+            step(a(Action::Upgrade(Mode::Command)), Running::ByHotkey),
             Step::Remode(Mode::Command)
         );
-        assert_eq!(step(a(Action::Stop), true), Step::Stop);
-        assert_eq!(step(a(Action::Stop), false), Step::Ignore);
-        assert_eq!(step(a(Action::Cancel), true), Step::Cancel);
-        assert_eq!(step(a(Action::Cancel), false), Step::Ignore);
+        assert_eq!(step(a(Action::Stop), Running::ByHotkey), Step::Stop);
+        assert_eq!(step(a(Action::Stop), Running::No), Step::Ignore);
+        assert_eq!(step(a(Action::Cancel), Running::ByHotkey), Step::Cancel);
+        assert_eq!(step(a(Action::Cancel), Running::No), Step::Ignore);
+        assert_eq!(step(Msg::Confirm(3), Running::ByHotkey), Step::Confirm(3));
+        assert_eq!(step(Msg::Confirm(3), Running::No), Step::Ignore);
+        // Toggle sessions: a hotkey tap or hold stops (never discards) the recording.
+        assert_eq!(
+            step(a(Action::Start(Mode::PushToTalk)), Running::ByToggle),
+            Step::Ignore
+        );
+        assert_eq!(step(a(Action::Cancel), Running::ByToggle), Step::Stop);
+        assert_eq!(step(a(Action::Stop), Running::ByToggle), Step::Stop);
     }
 
     #[test]

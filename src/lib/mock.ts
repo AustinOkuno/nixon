@@ -169,6 +169,7 @@ export function createMock(): MockBackend {
       history = [];
       emit("history-changed", null);
     },
+    set_hotkey_capture: () => {},
     update_history: (a) => {
       history = history.map((h) => (h.id === a.id ? { ...h, cleaned: String(a.cleaned) } : h));
       emit("history-changed", null);

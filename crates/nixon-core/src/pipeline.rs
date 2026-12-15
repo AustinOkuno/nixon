@@ -159,12 +159,8 @@ impl Engine {
 
         // A whole utterance that is just a snippet trigger skips cleanup entirely.
         let expanded = snippets::expand(&raw, &self.snippets);
-        if expanded != raw
-            && self
-                .snippets
-                .iter()
-                .any(|s| normalize_phrase(&s.trigger) == normalize_phrase(&raw))
-        {
+        // `expand` returns exactly the expansion when the whole utterance is a trigger.
+        if expanded != raw && self.snippets.iter().any(|s| s.expansion == expanded) {
             out.text = expanded;
             out.timings.total_ms = t0.elapsed().as_millis() as u64;
             return Ok(out);
@@ -187,11 +183,13 @@ impl Engine {
             }
             out.timings.llm_ms = t.elapsed().as_millis() as u64;
         }
+        // Snippets first, so dictionary/dev-mode rewrites can't break a trigger phrase.
+        text = snippets::expand(&text, &self.snippets);
         text = dictionary::apply(&text, &self.dictionary);
         if req.developer_mode {
             text = devmode::apply(&text);
         }
-        out.text = snippets::expand(&text, &self.snippets);
+        out.text = text;
         out.timings.total_ms = t0.elapsed().as_millis() as u64;
         Ok(out)
     }
@@ -256,23 +254,17 @@ impl Outcome {
             } else {
                 ctx.process.clone()
             },
-            category: self.category.map(|c| format!("{c:?}")).unwrap_or_default(),
+            category: self
+                .category
+                .and_then(|c| serde_json::to_value(c).ok())
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default(),
             duration_ms: self.audio_ms,
             words: self.text.split_whitespace().count() as u32,
             kind: kind.into(),
             audio_path: None,
         }
     }
-}
-
-fn normalize_phrase(s: &str) -> String {
-    s.chars()
-        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
 }
 
 /// Capitalized words from on-screen text (names, products) to bias STT spelling. Max 30.
@@ -484,12 +476,35 @@ mod tests {
             expansion: "https://cal.com/x".into(),
         });
         let o = e.finish_dictation(e.begin(Mode::PushToTalk, AppContext::default()), &speech());
-        // Only meaningful once snippets::expand is implemented; until then the LLM path runs.
         let o = o.unwrap();
-        if snippets::expand("my calendar link", &e.snippets) != "my calendar link" {
-            assert_eq!(o.text, "https://cal.com/x");
-            assert!(seen.lock().unwrap().is_empty());
-        }
+        assert_eq!(o.text, "https://cal.com/x");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn dictionary_cannot_break_snippet_trigger() {
+        // "calendar" -> "Kalendar" in the dictionary must not stop the trigger from matching.
+        let mut e = engine(
+            "Here is my calendar link.",
+            Arc::new(FakeLlm {
+                reply: Ok("Here is my calendar link.".into()),
+                seen_user: Default::default(),
+            }),
+        );
+        e.snippets.push(Snippet {
+            id: 1,
+            trigger: "my calendar link".into(),
+            expansion: "https://cal.com/x".into(),
+        });
+        e.dictionary.push(DictEntry {
+            word: "Kalendar".into(),
+            sounds_like: vec!["calendar".into()],
+            ..Default::default()
+        });
+        let o = e
+            .finish_dictation(e.begin(Mode::PushToTalk, AppContext::default()), &speech())
+            .unwrap();
+        assert!(o.text.contains("https://cal.com/x"), "{}", o.text);
     }
 
     #[test]
@@ -621,6 +636,15 @@ mod tests {
             5,
         );
         assert_eq!(h.words, 3);
+        let o = Outcome {
+            category: Some(AppCategory::PersonalMessage),
+            ..o
+        };
+        assert_eq!(
+            o.history_entry(&AppContext::default(), "dictation", 5)
+                .category,
+            "personal-message"
+        );
         assert_eq!(h.app, "slack");
     }
 }

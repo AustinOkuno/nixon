@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { api } from "../lib/api";
   import { ChordRecorder } from "../lib/chord";
   import Keys from "./Keys.svelte";
 
@@ -12,9 +13,11 @@
     recorder.reset();
     preview = "";
     recording = true;
+    void api.setHotkeyCapture(true).catch(() => {});
   }
 
   function stop() {
+    if (recording) void api.setHotkeyCapture(false).catch(() => {});
     recording = false;
     recorder.reset();
   }

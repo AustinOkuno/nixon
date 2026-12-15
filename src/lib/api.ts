@@ -30,6 +30,7 @@ function call<T>(cmd: string, args?: Args): Promise<T> {
 export const api = {
   getSettings: () => call<Settings>("get_settings"),
   saveSettings: (settings: Settings) => call<void>("save_settings", { settings }),
+  setHotkeyCapture: (active: boolean) => call<void>("set_hotkey_capture", { active }),
 
   listHistory: (query: string, limit: number, offset: number) =>
     call<HistoryEntry[]>("list_history", { query: query.trim() || null, limit, offset }),

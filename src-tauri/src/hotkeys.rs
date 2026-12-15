@@ -48,6 +48,8 @@ pub struct Hotkeys {
     fresh: Mutex<HotkeyMachine>,
     held: Mutex<BTreeSet<String>>,
     paused: AtomicBool,
+    /// The Settings page is recording a new chord: don't dictate while the user presses it.
+    capturing: AtomicBool,
     /// Set when the listener could not start (e.g. Wayland without XWayland access).
     error: Mutex<Option<String>>,
     /// (hotkey, command hotkey, double-tap ms) the machine was built from.
@@ -67,6 +69,7 @@ impl Hotkeys {
                 machine: Mutex::new(machine),
                 held: Mutex::new(BTreeSet::new()),
                 paused: AtomicBool::new(false),
+                capturing: AtomicBool::new(false),
                 error: Mutex::new(None),
                 config: Mutex::new(config_of(s)),
             }),
@@ -96,6 +99,15 @@ impl Hotkeys {
 
     pub fn is_paused(&self) -> bool {
         self.paused.load(Ordering::SeqCst)
+    }
+
+    /// Suspend dictation while a hotkey is being recorded in the UI (independent of the
+    /// user's tray "Pause hotkeys" choice).
+    pub fn set_capturing(&self, on: bool) {
+        self.capturing.store(on, Ordering::SeqCst);
+        if !on {
+            *self.machine.lock().unwrap() = self.fresh.lock().unwrap().clone();
+        }
     }
 
     pub fn error(&self) -> Option<String> {
@@ -137,7 +149,7 @@ impl Hotkeys {
                 held.remove(name);
             }
         }
-        if self.is_paused() {
+        if self.is_paused() || self.capturing.load(Ordering::SeqCst) {
             return None;
         }
         let mut m = self.machine.lock().unwrap();

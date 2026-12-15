@@ -16,7 +16,7 @@
   const stt = $derived(store.value!.stt);
   const selected = $derived(modelName(stt.local_model));
   const info = $derived(LOCAL_MODELS.find((m) => m.name === selected));
-  const pct = $derived(progress && progress.total > 0 ? (progress.downloaded / progress.total) * 100 : 0);
+  const pct = $derived(progress?.total ? (progress.downloaded / progress.total) * 100 : 0);
 
   async function refresh() {
     try {
@@ -90,7 +90,7 @@
       <div style:width="{pct}%"></div>
     </div>
     <p class="small faint">
-      {#if progress}{formatBytes(progress.downloaded)} of {formatBytes(progress.total)} · {Math.round(pct)}%{:else}Starting…{/if}
+      {#if progress?.total}{formatBytes(progress.downloaded)} of {formatBytes(progress.total)} · {Math.round(pct)}%{:else if progress}{formatBytes(progress.downloaded)}{:else}Starting…{/if}
     </p>
   {/if}
   {#if error}<p class="small err" role="alert">{error}</p>{/if}

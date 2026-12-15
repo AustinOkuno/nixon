@@ -17,8 +17,9 @@ const COPY_TIMEOUT: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PasteCombo {
+    /// Ctrl+V to paste, Ctrl+C to copy.
     CtrlV,
-    /// Linux terminal emulators paste with Ctrl+Shift+V.
+    /// Terminals: Ctrl+Shift+V / Ctrl+Shift+C (plain Ctrl+C would interrupt the running program).
     CtrlShiftV,
 }
 
@@ -35,10 +36,8 @@ pub trait InputBackend {
     fn get_clipboard(&mut self) -> Option<String>;
     fn set_clipboard(&mut self, text: &str) -> Result<(), String>;
     fn paste(&mut self, combo: PasteCombo) -> Result<(), String>;
-    fn copy(&mut self) -> Result<(), String>;
+    fn copy(&mut self, combo: PasteCombo) -> Result<(), String>;
     fn type_text(&mut self, text: &str) -> Result<(), String>;
-    /// X11 PRIMARY selection (the currently highlighted text). `None` elsewhere.
-    fn primary_selection(&mut self) -> Option<String>;
     fn sleep(&mut self, d: Duration);
 }
 
@@ -78,17 +77,14 @@ pub fn insert_text<B: InputBackend + ?Sized>(
     }
 }
 
-/// Selected text for command mode. X11 PRIMARY first (no key injection), else
-/// save clipboard → Ctrl+C → read → restore.
-pub fn capture_selection<B: InputBackend + ?Sized>(b: &mut B) -> Option<String> {
+/// Selected text for command mode: save clipboard → copy → read → restore.
+/// (X11 PRIMARY is not used: it keeps stale text after the selection is gone.)
+pub fn capture_selection<B: InputBackend + ?Sized>(b: &mut B, combo: PasteCombo) -> Option<String> {
     release_hotkey(b);
-    if let Some(p) = b.primary_selection().filter(|p| !p.trim().is_empty()) {
-        return Some(p);
-    }
     let saved = b.get_clipboard();
     // Clear first so we can tell "nothing selected" from "selection equals old clipboard".
     b.set_clipboard("").ok()?;
-    let copied = b.copy();
+    let copied = b.copy(combo);
     let mut got = None;
     if copied.is_ok() {
         let mut waited = Duration::ZERO;
@@ -110,7 +106,23 @@ pub fn capture_selection<B: InputBackend + ?Sized>(b: &mut B) -> Option<String> 
 /// Which paste shortcut the focused app expects.
 pub fn paste_combo(process: &str, title: &str) -> PasteCombo {
     if cfg!(windows) {
-        return PasteCombo::CtrlV;
+        const WIN_TERMINALS: &[&str] = &[
+            "windowsterminal",
+            "wt.exe",
+            "cmd.exe",
+            "powershell",
+            "pwsh",
+            "conhost",
+            "wezterm",
+            "alacritty",
+        ];
+        let p = process.to_lowercase();
+        let p = p.rsplit(['\\', '/']).next().unwrap_or(&p);
+        return if WIN_TERMINALS.iter().any(|t| p.starts_with(t)) {
+            PasteCombo::CtrlShiftV
+        } else {
+            PasteCombo::CtrlV
+        };
     }
     const TERMINALS: &[&str] = &[
         "gnome-terminal",
@@ -263,8 +275,13 @@ impl InputBackend for SystemInput {
         }
     }
 
-    fn copy(&mut self) -> Result<(), String> {
-        self.keys(&[enigo::Key::Control], letter('c'))
+    fn copy(&mut self, combo: PasteCombo) -> Result<(), String> {
+        match combo {
+            PasteCombo::CtrlV => self.keys(&[enigo::Key::Control], letter('c')),
+            PasteCombo::CtrlShiftV => {
+                self.keys(&[enigo::Key::Control, enigo::Key::Shift], letter('c'))
+            }
+        }
     }
 
     fn type_text(&mut self, text: &str) -> Result<(), String> {
@@ -274,23 +291,6 @@ impl InputBackend for SystemInput {
             .ok_or("key injection unavailable")?
             .text(text)
             .map_err(|e| e.to_string())
-    }
-
-    fn primary_selection(&mut self) -> Option<String> {
-        #[cfg(target_os = "linux")]
-        {
-            use arboard::{GetExtLinux, LinuxClipboardKind};
-            self.clipboard
-                .as_mut()?
-                .get()
-                .clipboard(LinuxClipboardKind::Primary)
-                .text()
-                .ok()
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            None
-        }
     }
 
     fn sleep(&mut self, d: Duration) {
@@ -310,7 +310,6 @@ mod tests {
         held: Vec<&'static str>,
         clipboard_broken: bool,
         paste_broken: bool,
-        primary: Option<String>,
         /// What the focused app "copies" when it receives Ctrl+C.
         selection: Option<String>,
     }
@@ -343,8 +342,8 @@ mod tests {
             self.log.push(format!("paste {combo:?}"));
             Ok(())
         }
-        fn copy(&mut self) -> Result<(), String> {
-            self.log.push("copy".into());
+        fn copy(&mut self, combo: PasteCombo) -> Result<(), String> {
+            self.log.push(format!("copy {combo:?}"));
             if let Some(s) = &self.selection {
                 self.clipboard = Some(s.clone());
             }
@@ -353,9 +352,6 @@ mod tests {
         fn type_text(&mut self, text: &str) -> Result<(), String> {
             self.log.push(format!("type {text}"));
             Ok(())
-        }
-        fn primary_selection(&mut self) -> Option<String> {
-            self.primary.clone()
         }
         fn sleep(&mut self, d: Duration) {
             self.log.push(format!("sleep {}", d.as_millis()));
@@ -432,13 +428,16 @@ mod tests {
     }
 
     #[test]
-    fn selection_prefers_primary() {
+    fn terminal_selection_copies_with_shift() {
         let mut f = Fake {
-            primary: Some("picked".into()),
+            selection: Some("ls -la".into()),
             ..Default::default()
         };
-        assert_eq!(capture_selection(&mut f).as_deref(), Some("picked"));
-        assert!(!f.log.contains(&"copy".to_string()));
+        assert_eq!(
+            capture_selection(&mut f, PasteCombo::CtrlShiftV).as_deref(),
+            Some("ls -la")
+        );
+        assert!(f.log.contains(&"copy CtrlShiftV".to_string()));
     }
 
     #[test]
@@ -448,7 +447,10 @@ mod tests {
             selection: Some("selected text".into()),
             ..Default::default()
         };
-        assert_eq!(capture_selection(&mut f).as_deref(), Some("selected text"));
+        assert_eq!(
+            capture_selection(&mut f, PasteCombo::CtrlV).as_deref(),
+            Some("selected text")
+        );
         assert_eq!(f.clipboard.as_deref(), Some("old"));
     }
 
@@ -458,17 +460,22 @@ mod tests {
             clipboard: Some("old".into()),
             ..Default::default()
         };
-        assert_eq!(capture_selection(&mut f), None);
+        assert_eq!(capture_selection(&mut f, PasteCombo::CtrlV), None);
         assert_eq!(f.clipboard.as_deref(), Some("old"));
     }
 
     #[test]
     fn terminal_paste_combo() {
-        let want = if cfg!(windows) {
-            PasteCombo::CtrlV
-        } else {
-            PasteCombo::CtrlShiftV
-        };
+        if cfg!(windows) {
+            assert_eq!(
+                paste_combo("WindowsTerminal.exe", ""),
+                PasteCombo::CtrlShiftV
+            );
+            assert_eq!(paste_combo("C:\\x\\pwsh.exe", ""), PasteCombo::CtrlShiftV);
+            assert_eq!(paste_combo("slack.exe", ""), PasteCombo::CtrlV);
+            return;
+        }
+        let want = PasteCombo::CtrlShiftV;
         assert_eq!(paste_combo("gnome-terminal-server", ""), want);
         assert_eq!(paste_combo("/usr/bin/kitty", "~"), want);
         assert_eq!(paste_combo("st", ""), want);

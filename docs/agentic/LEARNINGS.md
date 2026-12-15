@@ -16,8 +16,8 @@ actionable; delete ones that stop being true.
   display: verify with fakes and CI; list anything needing hardware in README "Manual checks".
 - Parallel agents in git worktrees: `cargo fmt --all` touches files they don't own. Fix shared
   formatting before fanning out, and have agents check `git status` before committing.
-- Self-correction markers by strength: "no wait", "or rather", "scratch that" may rewrite
-  generically; "actually", "sorry", "I mean" only replace a same-kind phrase (number, day, "to X").
+- Self-correction rules: only swap anchored spans (number, day, "to X") or a single word; guessing
+  how many words a correction replaces deletes words the speaker meant. Leave the rest to the LLM.
 - Whisper already punctuates, so every cleanup rule must handle punctuated input.
 - Spotting an LLM *answer* needs more than word overlap: "raw was a question, output isn't a
   question and adds new words" is the reliable signal.
@@ -36,3 +36,25 @@ actionable; delete ones that stop being true.
   `llm::claude_cli::resolve_program` prefers `claude.exe`, else runs the package's cli.js with node.
 - svelte-check lags TypeScript majors: check `npm view svelte-check peerDependencies` before bumping.
 - Linux smoke test: `xvfb-run -a dbus-run-session -- ...` with a temp `XDG_DATA_HOME`.
+- Windows AltGr = fake LCtrl + RAlt: right Alt must never count as "Alt" in chords.
+- Windows: releasing Win/Alt alone after a chord opens Start / the menu bar. Inject the unused VK
+  0xE8 while Win is down (AutoHotkey's trick) and ignore it in the listener.
+- tao `show()` activates the window; for the pill use `ShowWindowAsync(SW_SHOWNOACTIVATE)` and
+  never mix it with tao's show/hide.
+- `rebuild_engine` runs on every settings save: cache expensive parts (whisper model by path +
+  mtime + size) and never reset running state (the hotkey machine).
+- Tauri commands that spawn a thread and return immediately break UIs that `await` them; make
+  them async and return when the work is done. Keep the mock backend behaving the same.
+- The LLM guard must catch dropped content (truncated output), not only added content.
+- Modifier-only chords collide with desktop shortcuts (Ctrl+Alt+T on Mint): record from key-down
+  but only show the pill / play the sound / spawn the LLM after 200 ms of holding.
+- X11 PRIMARY keeps stale text after deselection: don't use it for command mode. Terminals need
+  Ctrl+Shift+C/V (plain Ctrl+C interrupts the running program).
+- AT-SPI has no "get focused object": register `object:state-changed:focused` and track it from
+  launch. Under Xvfb with no WM, GTK only focuses with `gdk_window.focus()` + `present()`.
+- `uiautomation` 0.26 needs its default features to compile.
+- The LLM system prompt is fixed at `Engine::begin`, so context must be gathered before it.
+- Cross-check the Windows shell here: `cargo clippy -p nixon --no-default-features --target
+  x86_64-pc-windows-gnu --all-targets -- -D warnings` (mingw installed; whisper-rs can't cross-build).
+- GitHub Actions on this private repo can be blocked by account billing ("recent account payments
+  have failed"): the check runs fail in seconds with no steps. Check annotations, not logs.

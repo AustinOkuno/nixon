@@ -17,3 +17,12 @@ Numbered so every 10th can be a cut pass. Format: `N. conclusion — criterion �
    directly and delete the stub module — criterion: no `pending_core` left, tests green — ✅.
 6. Windows `claude.cmd` can't be spawned by Rust `Command` — resolve `claude.exe` or run the npm
    package's cli.js through node — criterion: unit test of resolution table — ✅.
+7. Biggest spec gaps after v0.1: nearby text and learning from edits (both need the focused
+   field's text) plus unreviewed seams between five agents' code — run a field-text agent and a
+   bug-review agent in parallel — criterion: AT-SPI read verified live under Xvfb; each bug fixed
+   with a regression test — ✅ (9 bugs fixed: AltGr, Start menu, pill focus, double-tap, model reload...).
+8. Fix the 8 review findings in files the review agent couldn't touch — criterion: regression tests
+   where testable, all suites green, Windows cross-clippy clean — ✅ (download_model awaits,
+   modifier-only chords confirm after 200 ms, terminal copy Ctrl+Shift+C, no stale PRIMARY,
+   toggle-session tap stops, hotkeys suspended while rebinding, snippets before dictionary,
+   kebab-case history categories).

@@ -396,54 +396,59 @@ pub async fn test_llm(app: AppHandle) -> CmdResult<String> {
     .await
 }
 
-/// Download a speech model in the background; progress arrives as `model-progress` events.
+/// Download a speech model. Resolves when the download finishes (or fails); progress arrives
+/// as `model-progress` events meanwhile.
 #[tauri::command]
-pub fn download_model(app: AppHandle, name: String) -> CmdResult<()> {
+pub async fn download_model(app: AppHandle, name: String) -> CmdResult<()> {
     let dir = app.state::<AppState>().paths.models.clone();
-    std::thread::Builder::new()
-        .name("nixon-download".into())
-        .spawn(move || {
-            let mut last = Instant::now() - Duration::from_secs(1);
-            let mut latest = (0, None);
-            let r = nixon_core::stt::models::download(&name, &dir, |done, total| {
-                latest = (done, total);
-                if last.elapsed() >= Duration::from_millis(100) {
-                    last = Instant::now();
-                    let _ = app.emit(
-                        events::MODEL_PROGRESS,
-                        ModelProgress {
-                            name: name.clone(),
-                            downloaded: done,
-                            total,
-                            error: None,
-                        },
-                    );
-                }
-            });
-            let final_event = match r {
-                Ok(path) => {
-                    let size = std::fs::metadata(&path)
-                        .map(|m| m.len())
-                        .unwrap_or(latest.0);
-                    app.state::<AppState>().rebuild_engine();
+    blocking(move || {
+        let mut last = Instant::now() - Duration::from_secs(1);
+        let mut latest = (0, None);
+        let r = nixon_core::stt::models::download(&name, &dir, |done, total| {
+            latest = (done, total);
+            if last.elapsed() >= Duration::from_millis(100) {
+                last = Instant::now();
+                let _ = app.emit(
+                    events::MODEL_PROGRESS,
+                    ModelProgress {
+                        name: name.clone(),
+                        downloaded: done,
+                        total,
+                        error: None,
+                    },
+                );
+            }
+        });
+        let (event, result) = match r {
+            Ok(path) => {
+                let size = std::fs::metadata(&path)
+                    .map(|m| m.len())
+                    .unwrap_or(latest.0);
+                app.state::<AppState>().rebuild_engine();
+                (
                     ModelProgress {
                         name,
                         downloaded: size,
                         total: Some(size),
                         error: None,
-                    }
-                }
-                Err(e) => ModelProgress {
+                    },
+                    Ok(()),
+                )
+            }
+            Err(e) => (
+                ModelProgress {
                     name,
                     downloaded: latest.0,
                     total: latest.1,
                     error: Some(e.to_string()),
                 },
-            };
-            let _ = app.emit(events::MODEL_PROGRESS, final_event);
-        })
-        .map_err(err)?;
-    Ok(())
+                Err(e.to_string()),
+            ),
+        };
+        let _ = app.emit(events::MODEL_PROGRESS, event);
+        result
+    })
+    .await?
 }
 
 #[cfg(test)]
@@ -496,4 +501,10 @@ mod tests {
         assert_eq!(v["model"]["present"], false);
         assert_eq!(v["session"], "x11");
     }
+}
+
+/// The UI is recording a new hotkey: stop the global listener from starting dictation.
+#[tauri::command]
+pub fn set_hotkey_capture(state: State<AppState>, active: bool) {
+    state.hotkeys.set_capturing(active);
 }

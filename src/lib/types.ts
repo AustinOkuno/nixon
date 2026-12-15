@@ -163,7 +163,10 @@ export interface DictationResult {
 export interface ModelProgress {
   name: string;
   downloaded: number;
-  total: number;
+  /** Null when the server sent no Content-Length. */
+  total: number | null;
+  /** Set on the final event of a failed download. */
+  error?: string | null;
 }
 
 /** Event name -> payload type, for every backend -> UI event. */

@@ -32,6 +32,7 @@ src/                Svelte UI: main window (index.html) and pill (pill.html)
 | `delete_history` | `id` | `()` |
 | `clear_history` | – | `()` |
 | `update_history` | `id, cleaned` | `()` (user fixed a dictation; learns dictionary words from the diff) |
+| `set_hotkey_capture` | `active: bool` | `()` (Settings is recording a chord: global hotkeys suspended) |
 | `copy_text` | `text` | `()` |
 | `reinsert` | `text` | `()` (hides main window, waits, inserts into the app focused before) |
 | `list_dictionary` / `upsert_dictionary(entry)` / `delete_dictionary(id)` | | `DictEntry[]` / `id` / `()` |

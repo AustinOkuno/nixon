@@ -93,6 +93,7 @@ pub fn run() {
             commands::delete_history,
             commands::clear_history,
             commands::update_history,
+            commands::set_hotkey_capture,
             commands::copy_text,
             commands::reinsert,
             commands::list_dictionary,
