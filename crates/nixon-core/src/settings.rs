@@ -191,7 +191,6 @@ pub struct PrivacySettings {
     pub store_audio: bool,
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
