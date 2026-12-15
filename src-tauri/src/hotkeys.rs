@@ -14,6 +14,33 @@ use rdev::{EventType, Key};
 
 const MODIFIERS: [&str; 4] = ["Ctrl", "Alt", "Shift", "Meta"];
 
+/// Unassigned Windows virtual key (AutoHotkey's "menu mask"). A keystroke between Win (or Alt)
+/// down and up stops Windows from opening the Start menu (or the app's menu bar) on release.
+#[cfg(windows)]
+const MENU_MASK_VK: u32 = 0xE8;
+
+/// Chords with Win or Alt need the menu mask, else releasing them opens Start / the menu bar.
+#[cfg(any(windows, test))]
+fn needs_menu_mask(held_modifiers: &[&str]) -> bool {
+    held_modifiers.iter().any(|m| *m == "Meta" || *m == "Alt")
+}
+
+/// Tap the menu mask key. Runs on its own thread: never inject from inside the key hook.
+#[cfg(windows)]
+fn inject_menu_mask() {
+    std::thread::spawn(|| {
+        use enigo::{Direction, Keyboard};
+        match enigo::Enigo::new(&enigo::Settings::default()) {
+            Ok(mut e) => {
+                if let Err(err) = e.key(enigo::Key::Other(MENU_MASK_VK), Direction::Click) {
+                    log::warn!("menu mask key: {err}");
+                }
+            }
+            Err(err) => log::warn!("menu mask key: {err}"),
+        }
+    });
+}
+
 /// Shared with the listener thread.
 pub struct Hotkeys {
     machine: Mutex<HotkeyMachine>,
@@ -23,6 +50,12 @@ pub struct Hotkeys {
     paused: AtomicBool,
     /// Set when the listener could not start (e.g. Wayland without XWayland access).
     error: Mutex<Option<String>>,
+    /// (hotkey, command hotkey, double-tap ms) the machine was built from.
+    config: Mutex<(String, String, u64)>,
+}
+
+fn config_of(s: &Settings) -> (String, String, u64) {
+    (s.hotkey.clone(), s.command_hotkey.clone(), s.double_tap_ms)
 }
 
 impl Hotkeys {
@@ -35,14 +68,20 @@ impl Hotkeys {
                 held: Mutex::new(BTreeSet::new()),
                 paused: AtomicBool::new(false),
                 error: Mutex::new(None),
+                config: Mutex::new(config_of(s)),
             }),
             notes,
         )
     }
 
     /// Apply new chords (save_settings). Returns notes about invalid chords.
+    /// Unchanged chords keep the running machine, so a rebuild never drops a recording
+    /// in flight (rebuilds also follow dictionary edits and model downloads).
     pub fn reconfigure(&self, s: &Settings) -> Vec<String> {
         let (m, notes) = machine_for(s);
+        if std::mem::replace(&mut *self.config.lock().unwrap(), config_of(s)) == config_of(s) {
+            return notes;
+        }
         *self.fresh.lock().unwrap() = m.clone();
         *self.machine.lock().unwrap() = m;
         notes
@@ -86,6 +125,10 @@ impl Hotkeys {
 
     /// Feed one event (already mapped to a normalized key name). Pure apart from locks.
     fn on_key(&self, name: &str, down: bool, now_ms: u64) -> Option<Action> {
+        #[cfg(windows)]
+        if name == format!("Key{MENU_MASK_VK}") {
+            return None; // our own injected menu mask
+        }
         {
             let mut held = self.held.lock().unwrap();
             if down {
@@ -122,6 +165,10 @@ impl Hotkeys {
                     let name = key_name(key);
                     let now = start.elapsed().as_millis() as u64;
                     if let Some(action) = me2.on_key(&name, down, now) {
+                        #[cfg(windows)]
+                        if down && needs_menu_mask(&me2.held_modifiers()) {
+                            inject_menu_mask();
+                        }
                         on_action(action);
                     }
                 });
@@ -169,7 +216,8 @@ pub fn key_name(key: Key) -> String {
     use Key::*;
     let s = match key {
         ControlLeft | ControlRight => "Ctrl",
-        Alt | AltGr => "Alt",
+        Alt => "Alt",
+        AltGr => "AltGr",
         ShiftLeft | ShiftRight => "Shift",
         MetaLeft | MetaRight => "Meta",
         Function => "Fn",
@@ -328,7 +376,8 @@ mod tests {
     fn maps_core_names() {
         assert_eq!(key_name(Key::ControlRight), "Ctrl");
         assert_eq!(key_name(Key::MetaLeft), "Meta");
-        assert_eq!(key_name(Key::AltGr), "Alt");
+        assert_eq!(key_name(Key::AltGr), "AltGr");
+        assert_eq!(key_name(Key::Alt), "Alt");
         assert_eq!(key_name(Key::Function), "Fn");
         assert_eq!(key_name(Key::KeyQ), "Q");
         assert_eq!(key_name(Key::Num7), "7");
@@ -404,6 +453,45 @@ mod tests {
         assert_eq!(h.on_key("Ctrl", true, 5000), None);
         assert_eq!(h.on_key("Meta", true, 5001), None);
         assert_eq!(h.held_modifiers(), vec!["Ctrl", "Meta"], "still tracked");
+    }
+
+    #[test]
+    fn rebuild_with_same_chords_keeps_recording_state() {
+        // rebuild_engine (dictionary edit, model download) must not reset a session in flight.
+        let s = Settings::default();
+        let (h, _) = Hotkeys::new(&s);
+        h.on_key("Ctrl", true, 0);
+        assert_eq!(
+            h.on_key("Meta", true, 5),
+            Some(Action::Start(Mode::PushToTalk))
+        );
+        assert!(h.reconfigure(&s).is_empty());
+        assert_eq!(h.on_key("Meta", false, 2000), Some(Action::Stop));
+    }
+
+    #[test]
+    fn menu_mask_only_for_win_or_alt_chords() {
+        assert!(needs_menu_mask(&["Ctrl", "Meta"]));
+        assert!(needs_menu_mask(&["Ctrl", "Alt"]));
+        assert!(!needs_menu_mask(&["Ctrl", "Shift"]));
+        assert!(!needs_menu_mask(&[]));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn injected_menu_mask_is_ignored() {
+        let (h, _) = Hotkeys::new(&Settings::default());
+        h.on_key("Ctrl", true, 0);
+        h.on_key("Meta", true, 5);
+        assert_eq!(
+            h.on_key(&key_name(Key::Unknown(MENU_MASK_VK)), true, 6),
+            None
+        );
+        assert_eq!(
+            h.on_key(&key_name(Key::Unknown(MENU_MASK_VK)), false, 7),
+            None
+        );
+        assert_eq!(h.on_key("Meta", false, 2000), Some(Action::Stop));
     }
 
     #[test]

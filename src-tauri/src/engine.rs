@@ -1,8 +1,9 @@
 //! Settings → `Engine`: pick the STT and LLM backends and enforce local-only mode.
 //! The choice is a pure function ([`plan`]) so the privacy rules are unit-tested.
 
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use nixon_core::audio::AudioClip;
 use nixon_core::llm::claude_cli::ClaudeCli;
@@ -130,7 +131,7 @@ pub fn build(s: &Settings, store: &Store, models_dir: &Path) -> (Engine, Vec<Str
                 notes.push(msg.clone());
                 Arc::new(Unavailable(msg))
             } else {
-                match local_transcriber(&path) {
+                match cached_local(&path, local_transcriber) {
                     Ok(t) => t,
                     Err(e) => {
                         let msg = format!("Could not load the speech model: {e}");
@@ -171,6 +172,34 @@ pub fn build(s: &Settings, store: &Store, models_dir: &Path) -> (Engine, Vec<Str
         },
         notes,
     )
+}
+
+/// The loaded local model, keyed by path and file identity. `build` runs on every settings
+/// save and dictionary edit; reloading whisper each time froze the UI thread for seconds and
+/// briefly held two copies of the model in memory.
+type LocalCache = Option<(PathBuf, Option<(u64, SystemTime)>, Arc<dyn Transcriber>)>;
+static LOCAL_STT: Mutex<LocalCache> = Mutex::new(None);
+
+fn file_id(path: &Path) -> Option<(u64, SystemTime)> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+
+fn cached_local(
+    path: &Path,
+    load: impl FnOnce(&Path) -> nixon_core::Result<Arc<dyn Transcriber>>,
+) -> nixon_core::Result<Arc<dyn Transcriber>> {
+    let id = file_id(path);
+    let mut cache = LOCAL_STT.lock().unwrap();
+    if let Some((p, i, t)) = cache.as_ref() {
+        if p == path && *i == id {
+            return Ok(t.clone());
+        }
+    }
+    *cache = None; // drop the old model before loading the next one
+    let t = load(path)?;
+    *cache = Some((path.to_path_buf(), id, t.clone()));
+    Ok(t)
 }
 
 /// In-process whisper.cpp transcriber for a local model file.
@@ -239,6 +268,27 @@ mod tests {
         s.stt.provider = SttProvider::Cloud;
         s.stt.cloud_url = "http://localhost:8000/v1/audio/transcriptions".into();
         assert_eq!(plan(&s).stt, SttChoice::Cloud);
+    }
+
+    #[test]
+    fn local_model_is_loaded_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ggml-test.bin");
+        std::fs::write(&path, b"model").unwrap();
+        let loads = std::sync::atomic::AtomicUsize::new(0);
+        let load = |_: &Path| -> nixon_core::Result<Arc<dyn Transcriber>> {
+            loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Arc::new(Unavailable("fake".into())))
+        };
+        let a = cached_local(&path, load).unwrap();
+        let b = cached_local(&path, load).unwrap();
+        assert!(Arc::ptr_eq(&a, &b));
+        assert_eq!(loads.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let other = dir.path().join("ggml-other.bin");
+        std::fs::write(&other, b"other model").unwrap();
+        cached_local(&other, load).unwrap();
+        assert_eq!(loads.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     #[test]

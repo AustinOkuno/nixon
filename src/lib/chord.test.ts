@@ -15,7 +15,9 @@ describe("keyName", () => {
   it("maps physical codes to backend names", () => {
     expect(keyName(ev("ControlLeft"))).toBe("Ctrl");
     expect(keyName(ev("ControlRight"))).toBe("Ctrl");
-    expect(keyName(ev("AltRight"))).toBe("Alt");
+    expect(keyName(ev("AltLeft"))).toBe("Alt");
+    // The backend sees right Alt as AltGr (rdev), so a recorded chord must say so too.
+    expect(keyName(ev("AltRight"))).toBe("AltGr");
     expect(keyName(ev("ShiftLeft"))).toBe("Shift");
     expect(keyName(ev("MetaLeft"))).toBe("Meta");
     expect(keyName(ev("OSLeft"))).toBe("Meta");
@@ -35,6 +37,7 @@ describe("keyName", () => {
 
   it("falls back to `key` when `code` is empty", () => {
     expect(keyName({ ...ev(""), key: "Control" })).toBe("Ctrl");
+    expect(keyName({ ...ev(""), key: "AltGraph" })).toBe("AltGr");
     expect(keyName({ ...ev(""), key: "q" })).toBe("Q");
   });
 });

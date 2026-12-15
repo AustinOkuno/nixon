@@ -390,14 +390,20 @@ pub fn accept_cleanup(raw: &str, output: &str) -> Option<String> {
     if !out_content.is_empty() && novel * 2 > out_content.len() {
         return None;
     }
+    let out_set: HashSet<String> = pieces(&o).into_iter().collect();
+    let raw_content = content_words(raw);
+    let kept = raw_content.iter().filter(|w| present(w, &out_set)).count();
+    // Dropped content: a cleanup keeps most of what was said. Short utterances are exempt
+    // because a self-correction ("no wait") can legitimately remove half of them.
+    if raw_content.len() >= 8 && kept * 2 < raw_content.len() {
+        return None;
+    }
     // A question that came back as a statement with new words (or missing words) was answered.
-    if looks_like_question(raw) && !o.trim_end().ends_with('?') {
-        let out_set: HashSet<String> = pieces(&o).into_iter().collect();
-        let raw_content = content_words(raw);
-        let kept = raw_content.iter().filter(|w| present(w, &out_set)).count();
-        if novel > 0 || kept * 2 < raw_content.len() {
-            return None;
-        }
+    if looks_like_question(raw)
+        && !o.trim_end().ends_with('?')
+        && (novel > 0 || kept * 2 < raw_content.len())
+    {
+        return None;
     }
     Some(o)
 }
@@ -473,6 +479,19 @@ mod tests {
                 "ok",
                 "OK. Let me know if there's anything else you need and I'll take care of it right away.",
                 None,
+            ),
+            // Dropped content: the model cut the dictation short.
+            (
+                "so the quarterly report needs updated revenue numbers and the marketing budget \
+                 has to be approved by Friday before the board meeting",
+                "The quarterly report needs updated revenue numbers.",
+                None,
+            ),
+            // A self-correction legitimately drops the corrected part.
+            (
+                "send the invoice to Mark no wait send it to Priya instead",
+                "Send the invoice to Priya instead.",
+                a("Send the invoice to Priya instead."),
             ),
         ];
         let mut failures = Vec::new();

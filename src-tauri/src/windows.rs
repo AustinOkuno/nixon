@@ -67,13 +67,33 @@ fn pill(app: &AppHandle) -> Option<WebviewWindow> {
 pub fn show_pill(app: &AppHandle, pos: PillPosition) {
     let Some(w) = pill(app) else { return };
     place_pill(app, &w, pos);
-    let _ = w.show();
+    set_pill_visible(&w, true);
 }
 
 pub fn hide_pill(app: &AppHandle) {
     if let Some(w) = pill(app) {
-        let _ = w.hide();
+        set_pill_visible(&w, false);
     }
+}
+
+/// Windows: tao's `show()` is `ShowWindow(SW_SHOW)`, which activates the pill and steals
+/// focus from the app being dictated into (`focused(false)` only applies at creation).
+/// Show and hide through Win32 directly instead; tao then never touches visibility, so the
+/// two never disagree.
+#[cfg(windows)]
+fn set_pill_visible(w: &WebviewWindow, visible: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindowAsync, SW_HIDE, SW_SHOWNOACTIVATE};
+    match w.hwnd() {
+        Ok(hwnd) => unsafe {
+            let _ = ShowWindowAsync(hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
+        },
+        Err(e) => log::error!("pill window handle: {e}"),
+    }
+}
+
+#[cfg(not(windows))]
+fn set_pill_visible(w: &WebviewWindow, visible: bool) {
+    let _ = if visible { w.show() } else { w.hide() };
 }
 
 /// Reposition after a settings change (only matters while visible).

@@ -33,6 +33,10 @@ chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 [build-dependencies]
 tauri-build = "2.8.1"
 
+[target.'cfg(windows)'.dependencies]
+# Same major as tauri's, so `WebviewWindow::hwnd()` is the same HWND type.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 x11 = { version = "2", features = ["xlib"] }
 

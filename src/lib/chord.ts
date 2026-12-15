@@ -1,6 +1,6 @@
 // Keyboard events -> chord strings the backend understands ("Ctrl+Meta", "Alt+Space").
 // Names match nixon-core `hotkey::normalize_key`: Ctrl, Alt, Shift, Meta, Space, Escape,
-// F1..F24, A..Z, 0..9.
+// AltGr (right Alt), F1..F24, A..Z, 0..9.
 
 export interface KeyLike {
   code: string;
@@ -17,7 +17,7 @@ const CODE_NAMES: Record<string, string> = {
   ControlLeft: "Ctrl",
   ControlRight: "Ctrl",
   AltLeft: "Alt",
-  AltRight: "Alt",
+  AltRight: "AltGr",
   ShiftLeft: "Shift",
   ShiftRight: "Shift",
   MetaLeft: "Meta",
@@ -31,7 +31,7 @@ const CODE_NAMES: Record<string, string> = {
 const KEY_NAMES: Record<string, string> = {
   Control: "Ctrl",
   Alt: "Alt",
-  AltGraph: "Alt",
+  AltGraph: "AltGr",
   Shift: "Shift",
   Meta: "Meta",
   OS: "Meta",

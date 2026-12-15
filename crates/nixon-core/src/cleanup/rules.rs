@@ -429,6 +429,9 @@ fn is_number(t: &Tok) -> bool {
             || NUMBER_WORDS.contains(&t.lc().as_str()))
 }
 
+/// Words after "no wait" that make "wait" a verb ("no, wait for it").
+const WAIT_AS_VERB_NEXT: &[&str] = &["for", "until", "till", "a", "up", "and", "around"];
+
 fn marker_at(t: &[Tok], i: usize) -> Option<(usize, Marker)> {
     let lc = |k: usize| {
         t.get(k)
@@ -439,6 +442,8 @@ fn marker_at(t: &[Tok], i: usize) -> Option<(usize, Marker)> {
     let prev = i.checked_sub(1).map(&lc).unwrap_or_default();
     let first_open = !t[i].ends_sentence();
     let m = match (lc(i).as_str(), lc(i + 1).as_str()) {
+        // "no, wait for it" / "wait until Monday": "wait" is the verb, not a correction.
+        ("no", "wait") if WAIT_AS_VERB_NEXT.contains(&lc(i + 2).as_str()) => return None,
         ("no", "wait") | ("wait", "no") | ("or", "rather") if first_open => (2, Marker::Strong),
         ("scratch", "that") | ("delete", "that") if first_open => (2, Marker::Scratch),
         ("i", "mean")
@@ -559,7 +564,9 @@ fn self_corrections(mut t: Vec<Tok>) -> Vec<Tok> {
                 let k = (c0..c_end)
                     .position(|x| CONJUNCTIONS.contains(&t[x].lc().as_str()))
                     .unwrap_or(c_len);
-                if (1..=3).contains(&k) && i - clause_start >= k {
+                // Only a one-word swap ("left no wait right"): for longer corrections the
+                // replaced span is a guess that can delete words the speaker meant to keep.
+                if k == 1 && i - clause_start >= k {
                     target = Some(i - k);
                 }
             }
@@ -1231,6 +1238,21 @@ mod tests {
                     "We should go right and then straight.",
                 ),
                 ("it's blue or rather teal", "It's teal."),
+                // Unanchored multi-word corrections are left for the LLM: guessing the
+                // replaced span used to delete words the speaker meant to keep.
+                (
+                    "it's red or rather dark red",
+                    "It's red or rather dark red.",
+                ),
+                (
+                    "I'm going home or rather to the office",
+                    "I'm going home or rather to the office.",
+                ),
+                (
+                    "let's meet tomorrow, no wait, on Friday",
+                    "Let's meet tomorrow, no wait, on Friday.",
+                ),
+                ("blue or rather teal", "Teal."),
                 ("I'll send it no wait I'll email it", "I'll email it."),
                 (
                     "give the book to the man no wait the woman",
@@ -1273,6 +1295,19 @@ mod tests {
                 ),
                 ("please delete that file", "Please delete that file."),
                 ("I said no. Wait, what?", "I said no. Wait, what?"),
+                // "wait" used as a verb is not a correction marker: keep every word.
+                (
+                    "the answer is no, wait for it",
+                    "The answer is no, wait for it.",
+                ),
+                (
+                    "tell them no, wait until Monday",
+                    "Tell them no, wait until Monday.",
+                ),
+                (
+                    "the answer is no wait a minute",
+                    "The answer is no wait a minute.",
+                ),
                 ("Sorry, I'm late.", "Sorry, I'm late."),
                 ("Actually, I agree.", "Actually, I agree."),
             ],

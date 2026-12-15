@@ -2,8 +2,8 @@
 //! and command mode (hold a second chord). Pure and clock-free: the shell feeds key events
 //! with timestamps and acts on the returned [`Action`]s.
 //!
-//! Keys are normalized names: "Ctrl", "Alt", "Shift", "Meta" (Win/Super), "Fn", "Space",
-//! "Escape", "F1".."F24", "A".."Z", "0".."9" and any other name the shell chooses to use.
+//! Keys are normalized names: "Ctrl", "Alt", "AltGr", "Shift", "Meta" (Win/Super), "Fn",
+//! "Space", "Escape", "F1".."F24", "A".."Z", "0".."9" and any other name the shell chooses to use.
 
 use std::collections::BTreeSet;
 
@@ -37,7 +37,10 @@ pub fn normalize_key(k: &str) -> String {
     let n = match lower.as_str() {
         "" => return String::new(),
         "ctrl" | "control" | "controlleft" | "controlright" | "lctrl" | "rctrl" => "Ctrl",
-        "alt" | "option" | "altgr" | "lalt" | "ralt" => "Alt",
+        "alt" | "option" | "lalt" | "ralt" => "Alt",
+        // Its own key: on Windows AltGr arrives as fake Ctrl + right Alt, which must not
+        // look like a Ctrl+Alt chord to users of European layouts.
+        "altgr" | "altgraph" => "AltGr",
         "shift" | "shiftleft" | "shiftright" | "lshift" | "rshift" => "Shift",
         "meta" | "win" | "windows" | "super" | "cmd" | "command" | "metaleft" | "metaright" => {
             "Meta"
@@ -137,11 +140,13 @@ impl HotkeyMachine {
         match self.state {
             State::Idle => self.try_start(now),
             State::TapPending { at } => {
-                if now.saturating_sub(at) <= self.double_tap_ms
-                    && self.dictate.satisfied_by(&self.held)
-                {
+                let in_time = now.saturating_sub(at) <= self.double_tap_ms;
+                if in_time && self.dictate.satisfied_by(&self.held) {
                     self.state = State::HandsFree;
                     Some(Action::Start(Mode::HandsFree))
+                } else if in_time && self.held.iter().all(|k| self.dictate.0.contains(k)) {
+                    // Second tap under way: the chord is being pressed again key by key.
+                    None
                 } else {
                     self.state = State::Idle;
                     self.try_start(now)
@@ -317,6 +322,51 @@ mod tests {
             h.key_down("Meta", 20000),
             Some(Action::Start(Mode::PushToTalk))
         );
+    }
+
+    #[test]
+    fn double_tap_of_whole_chord_is_hands_free() {
+        // Natural double-tap: both keys go down and up twice.
+        let mut h = m();
+        h.key_down("Ctrl", 0);
+        assert_eq!(h.key_down("Meta", 5), Some(Action::Start(Mode::PushToTalk)));
+        assert_eq!(h.key_up("Meta", 90), Some(Action::Cancel));
+        assert_eq!(h.key_up("Ctrl", 95), None);
+        assert_eq!(h.key_down("Ctrl", 180), None);
+        assert_eq!(
+            h.key_down("Meta", 185),
+            Some(Action::Start(Mode::HandsFree))
+        );
+        h.key_up("Meta", 250);
+        h.key_up("Ctrl", 250);
+        assert!(h.is_recording());
+    }
+
+    #[test]
+    fn other_key_after_tap_resets_double_tap() {
+        let mut h = m();
+        h.key_down("Ctrl", 0);
+        h.key_down("Meta", 0);
+        h.key_up("Meta", 80);
+        h.key_up("Ctrl", 80);
+        assert_eq!(h.key_down("A", 100), None);
+        h.key_up("A", 120);
+        h.key_down("Ctrl", 150);
+        assert_eq!(
+            h.key_down("Meta", 160),
+            Some(Action::Start(Mode::PushToTalk))
+        );
+    }
+
+    #[test]
+    fn altgr_is_not_alt() {
+        // Windows reports AltGr as a fake left Ctrl + right Alt; typing "@" on a German
+        // layout must not start command mode (Ctrl+Alt).
+        let mut h = m();
+        assert_eq!(h.key_down("Ctrl", 0), None);
+        assert_eq!(h.key_down("AltGr", 0), None);
+        assert_eq!(h.key_down("Q", 30), None);
+        assert_eq!(normalize_key("altgr"), "AltGr");
     }
 
     #[test]
