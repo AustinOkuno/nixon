@@ -33,6 +33,7 @@ export function defaultSettings(): Settings {
     whisper_mode: false,
     developer_mode: false,
     read_nearby_text: false,
+    learn_from_edits: true,
     onboarded: false,
   };
 }

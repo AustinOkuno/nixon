@@ -16,6 +16,7 @@ use nixon_core::pipeline::{Engine, Outcome, Session};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::events::{self, DictationResult, PillState};
+use crate::field_text::{self, LearnSink, Learned, NearbyRead, PendingEdit};
 use crate::insert::{self, SystemInput};
 use crate::state::AppState;
 use crate::{active_window, audio_capture, tray, windows};
@@ -135,18 +136,28 @@ pub fn spawn(app: AppHandle, rx: Receiver<Msg>) {
 
 fn start(app: &AppHandle, recorder: &audio_capture::Recorder, mode: Mode) -> Option<Active> {
     let st = app.state::<AppState>();
+    let settings = st.settings();
     // Context first: it must describe the app the user is dictating into.
-    let ctx = active_window::capture();
-    let engine = st.engine();
-    let session = engine.begin(mode, ctx); // pre-spawns the LLM while the user speaks
-    let mic = st.settings().microphone;
+    let mut ctx = active_window::capture();
+    // Always taken, so an insertion from before learning was turned off is never checked.
+    let pending = st.edits.take().filter(|_| settings.learn_from_edits);
+    let nearby = field_text::on_hotkey_down(
+        st.field_reader.clone(),
+        settings.read_nearby_text,
+        pending,
+        learn_sink(app),
+    );
     let level_app = app.clone();
     let sink: audio_capture::LevelSink = Arc::new(move |l: f32| {
         let _ = level_app.emit(events::AUDIO_LEVEL, l);
     });
-    match recorder.start(mic.as_deref(), sink) {
+    match recorder.start(settings.microphone.as_deref(), sink) {
         Ok(()) => {
             set_pill(app, PillState::recording(mode));
+            // Recording already runs; this waits at most NEARBY_BUDGET for the field read.
+            ctx.nearby_text = nearby.and_then(NearbyRead::wait);
+            let engine = st.engine();
+            let session = engine.begin(mode, ctx); // pre-spawns the LLM while the user speaks
             Some(Active {
                 mode,
                 session,
@@ -222,11 +233,13 @@ fn process(app: &AppHandle, a: Active, clip: AudioClip) {
     );
 
     let mut error = None;
+    let mut inserted = false;
     if !outcome.text.is_empty() {
         let _guard = st.insert_lock.lock().unwrap();
         let combo = insert::paste_combo(&ctx.process, &ctx.window_title);
-        if let Err(e) = insert::insert_text(&mut input, &outcome.text, combo) {
-            error = Some(format!("Could not insert text: {e}"));
+        match insert::insert_text(&mut input, &outcome.text, combo) {
+            Ok(_) => inserted = true,
+            Err(e) => error = Some(format!("Could not insert text: {e}")),
         }
     }
     drop(input);
@@ -238,6 +251,69 @@ fn process(app: &AppHandle, a: Active, clip: AudioClip) {
     match (error, empty_reason(&outcome, a.mode)) {
         (Some(e), _) | (None, Some(e)) => pill_error(app, e),
         (None, None) => set_pill(app, PillState::idle()),
+    }
+    if inserted && a.mode != Mode::Command && st.settings().learn_from_edits {
+        remember_insertion(app, &outcome.text);
+    }
+}
+
+/// Note which field got `text`, then check it for corrections after [`field_text::LEARN_AFTER`]
+/// unless the next dictation's hotkey-down checks it first.
+fn remember_insertion(app: &AppHandle, text: &str) {
+    let st = app.state::<AppState>();
+    let Some(field) = st.field_reader.read(0, 0, field_text::READ_TIMEOUT) else {
+        return;
+    };
+    let gen = st.edits.remember(text, field.id);
+    let app = app.clone();
+    std::thread::Builder::new()
+        .name("nixon-learn-timer".into())
+        .spawn(move || {
+            std::thread::sleep(field_text::LEARN_AFTER);
+            let st = app.state::<AppState>();
+            let Some(p) = st.edits.take_if(gen) else {
+                return;
+            };
+            if !st.settings().learn_from_edits {
+                return;
+            }
+            if let Some(l) = field_text::check_now(st.field_reader.as_ref(), &p) {
+                apply_learned(&app, &p, l);
+            }
+        })
+        .map_err(|e| log::error!("spawn learn timer: {e}"))
+        .ok();
+}
+
+fn learn_sink(app: &AppHandle) -> LearnSink {
+    let app = app.clone();
+    Arc::new(move |p: &PendingEdit, l: Learned| apply_learned(&app, p, l))
+}
+
+/// Add the words the user corrected to the dictionary. Only the words are stored, never the
+/// field text.
+fn apply_learned(app: &AppHandle, p: &PendingEdit, l: Learned) {
+    let st = app.state::<AppState>();
+    let learned = {
+        let store = st.store.lock().unwrap();
+        l.corrections
+            .iter()
+            .filter(|c| match store.add_learned_word(&c.corrected, &c.heard) {
+                Ok(_) => true,
+                Err(e) => {
+                    log::error!("learning {:?}: {e}", c.corrected);
+                    false
+                }
+            })
+            .count()
+    };
+    log::info!(
+        "learned {learned} word(s) from an edit of a {}-char dictation",
+        p.inserted.chars().count()
+    );
+    if learned > 0 {
+        st.rebuild_engine();
+        let _ = app.emit(events::HISTORY_CHANGED, ());
     }
 }
 

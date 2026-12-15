@@ -9,6 +9,7 @@ use nixon_core::store::Store;
 
 use crate::controller::Controller;
 use crate::engine;
+use crate::field_text::{EditTracker, FieldReader, SystemReader};
 use crate::hotkeys::Hotkeys;
 
 #[derive(Debug, Clone)]
@@ -55,6 +56,10 @@ pub struct AppState {
     pub paths: Paths,
     /// Serializes text insertion (two dictations finishing together must not interleave).
     pub insert_lock: Mutex<()>,
+    /// Reads the focused text field (nearby text, learning from edits).
+    pub field_reader: Arc<dyn FieldReader>,
+    /// The last insertion, until we have checked whether the user corrected it.
+    pub edits: EditTracker,
 }
 
 impl AppState {
@@ -71,6 +76,8 @@ impl AppState {
             controller,
             paths,
             insert_lock: Mutex::new(()),
+            field_reader: Arc::new(SystemReader::default()),
+            edits: EditTracker::default(),
         }
     }
 
@@ -80,6 +87,14 @@ impl AppState {
 
     pub fn engine(&self) -> Arc<Engine> {
         self.engine.read().unwrap().clone()
+    }
+
+    /// Start reading focus changes if a feature needs the focused field's text.
+    pub fn warm_up_field_reader(&self) {
+        let s = self.settings();
+        if s.read_nearby_text || s.learn_from_edits {
+            self.field_reader.warm_up();
+        }
     }
 
     /// Rebuild the engine from current settings + dictionary + snippets.

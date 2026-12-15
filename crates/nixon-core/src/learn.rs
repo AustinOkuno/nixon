@@ -153,6 +153,82 @@ pub fn corrections(inserted: &str, edited: &str) -> Vec<Correction> {
     out
 }
 
+/// Most inserted words `locate_edit` aligns (longer dictations are not worth the work).
+const MAX_LOCATE_WORDS: usize = 400;
+/// Bound on the alignment table (inserted words × field words).
+const MAX_LOCATE_CELLS: usize = 2_000_000;
+
+/// Whitespace-separated tokens of `s`: (comparison key, byte range).
+fn tokens(s: &str) -> Vec<(String, std::ops::Range<usize>)> {
+    let mut out = Vec::new();
+    let mut start = None;
+    for (i, ch) in s.char_indices().chain(std::iter::once((s.len(), ' '))) {
+        match (ch.is_whitespace(), start) {
+            (false, None) => start = Some(i),
+            (true, Some(st)) => {
+                let raw = &s[st..i];
+                let core = raw.trim_matches(|c: char| !c.is_alphanumeric());
+                let key = if core.is_empty() { raw } else { core };
+                out.push((key.to_lowercase(), st..i));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Find the user-edited version of `inserted` inside `field_text` (the text of the field it
+/// was inserted into, read some time later). Aligns words, free to skip the field text around
+/// the span, so unchanged words before and after an edit anchor it. Returns the field's text
+/// for the span, or `None` when too little of the inserted text survives to be sure.
+pub fn locate_edit(inserted: &str, field_text: &str) -> Option<String> {
+    const MATCH: i32 = 2;
+    const MISMATCH: i32 = -1;
+    const GAP: i32 = -1;
+    let a = tokens(inserted);
+    let b = tokens(field_text);
+    let (n, m) = (a.len(), b.len());
+    if n == 0 || m == 0 || n > MAX_LOCATE_WORDS || n * m > MAX_LOCATE_CELLS {
+        return None;
+    }
+    let score = |i: usize, j: usize| if a[i].0 == b[j].0 { MATCH } else { MISMATCH };
+    // d[i][j]: best score aligning a[..i] so that it ends at b[..j]; field text before is free.
+    let w = m + 1;
+    let mut d = vec![0i32; (n + 1) * w];
+    for i in 1..=n {
+        d[i * w] = d[(i - 1) * w] + GAP;
+        for j in 1..=m {
+            d[i * w + j] = (d[(i - 1) * w + j - 1] + score(i - 1, j - 1))
+                .max(d[(i - 1) * w + j] + GAP)
+                .max(d[i * w + j - 1] + GAP);
+        }
+    }
+    // Field text after the span is free too; on ties take the span nearest the end (caret).
+    let mut j = (0..=m).max_by_key(|&j| d[n * w + j]).unwrap_or(m);
+    let mut i = n;
+    let (mut first, mut last, mut matches) = (None, None, 0);
+    while i > 0 && j > 0 {
+        let here = d[i * w + j];
+        if here == d[(i - 1) * w + j - 1] + score(i - 1, j - 1) {
+            matches += usize::from(a[i - 1].0 == b[j - 1].0);
+            last.get_or_insert(j - 1);
+            first = Some(j - 1);
+            i -= 1;
+            j -= 1;
+        } else if here == d[(i - 1) * w + j] + GAP {
+            i -= 1;
+        } else {
+            j -= 1;
+        }
+    }
+    let (first, last) = (first?, last?);
+    if matches == 0 || matches * 2 < n {
+        return None;
+    }
+    Some(field_text[b[first].1.start..b[last].1.end].to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,6 +294,83 @@ mod tests {
                 "{inserted:?} -> {edited:?}"
             );
         }
+    }
+
+    #[test]
+    fn locates_the_edited_span() {
+        let cases: Vec<(&str, &str, Option<&str>)> = vec![
+            // untouched, surrounded by other text
+            (
+                "Ask tory about it.",
+                "Hi team. Ask tory about it. Thanks",
+                Some("Ask tory about it."),
+            ),
+            // word replaced in the middle
+            (
+                "Ask tory about the build.",
+                "Earlier text.\nAsk Tauri about the build.\nMore",
+                Some("Ask Tauri about the build."),
+            ),
+            // first and last words edited: span still covers them
+            (
+                "tory said the build is green",
+                "Status: Tauri said the build is green!!",
+                Some("Tauri said the build is green!!"),
+            ),
+            // two words merged into one, one word split into two
+            (
+                "Ping oh kuno about s3 today.",
+                "x Ping Okuno about S 3 today. y",
+                Some("Ping Okuno about S 3 today."),
+            ),
+            // word added inside the span
+            (
+                "send the doc to Priya",
+                "please send the final doc to Priya now",
+                Some("send the final doc to Priya"),
+            ),
+            // last word edited, nothing after it
+            (
+                "we should tell tory",
+                "Ok. we should tell Tauri",
+                Some("we should tell Tauri"),
+            ),
+            // the field is exactly the edit
+            ("meet at noon", "Meet at noon.", Some("Meet at noon.")),
+            // inserted text deleted or rewritten: nothing to learn from
+            (
+                "Ask tory about the build.",
+                "Something else entirely here.",
+                None,
+            ),
+            ("Ask tory about the build.", "", None),
+            ("", "anything", None),
+        ];
+        for (inserted, field, want) in cases {
+            assert_eq!(
+                locate_edit(inserted, field).as_deref(),
+                want,
+                "{inserted:?} in {field:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn located_edit_feeds_corrections() {
+        let field = "Notes from today.\nAsk Tauri about the build tomorrow.\n";
+        let inserted = "Ask tory about the build tomorrow.";
+        let edited = locate_edit(inserted, field).unwrap();
+        assert_eq!(corrections(inserted, &edited), vec![c("tory", "Tauri")]);
+    }
+
+    #[test]
+    fn locate_prefers_an_untouched_copy() {
+        // The same sentence twice: an exact copy beats an edited one.
+        let field = "Ask tory about it. Ask Tauri about it.";
+        assert_eq!(
+            locate_edit("Ask tory about it.", field).as_deref(),
+            Some("Ask tory about it.")
+        );
     }
 
     #[test]

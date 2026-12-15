@@ -12,7 +12,8 @@ crates/nixon-core   pure logic, unit-tested on any machine
   store       SQLite: settings, history, dictionary, snippets      stats
   pipeline    Engine::begin / finish_dictation / finish_command → Outcome
 src-tauri           OS shell: key listener, mic capture, pill + main windows, tray,
-                    clipboard paste / typing, active window, selection capture, autostart
+                    clipboard paste / typing, active window, selection capture, autostart,
+                    focused field text (field_text: UIA / AT-SPI) for nearby text + edit learning
 src/                Svelte UI: main window (index.html) and pill (pill.html)
 ```
 

@@ -31,6 +31,9 @@ pub struct Settings {
     pub developer_mode: bool,
     /// Read text near the cursor (via a select-all-free method) for context. Off by default.
     pub read_nearby_text: bool,
+    /// After inserting, check whether the user corrected names or terms in the field and add
+    /// them to the dictionary. Reads the field only transiently, never stores its text.
+    pub learn_from_edits: bool,
     pub onboarded: bool,
 }
 
@@ -53,6 +56,7 @@ impl Default for Settings {
             whisper_mode: false,
             developer_mode: false,
             read_nearby_text: false,
+            learn_from_edits: true,
             onboarded: false,
         }
     }
@@ -203,6 +207,10 @@ mod tests {
         assert_eq!(s.llm.timeout_ms, 100);
         assert_eq!(s.llm.claude_model, "haiku");
         assert_eq!(s.double_tap_ms, 350);
+        assert!(
+            s.learn_from_edits,
+            "older settings files turn edit learning on"
+        );
     }
 
     #[test]
