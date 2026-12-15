@@ -66,6 +66,7 @@ export interface Settings {
   whisper_mode: boolean;
   developer_mode: boolean;
   read_nearby_text: boolean;
+  learn_from_edits: boolean;
   onboarded: boolean;
 }
 

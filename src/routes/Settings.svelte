@@ -275,6 +275,7 @@
   <section class="card">
     {@render toggle("Developer mode", "Code terms, camelCase and snake_case, and file tags like @utils.ts in AI IDEs.", () => s.developer_mode, (v) => (s.developer_mode = v))}
     {@render toggle("Read nearby text", "Use text around the cursor to spell names and match the conversation.", () => s.read_nearby_text, (v) => (s.read_nearby_text = v))}
+    {@render toggle("Learn from my edits", "When you fix a name or term right after dictating, add it to the dictionary.", () => s.learn_from_edits, (v) => (s.learn_from_edits = v))}
     <div class="setting">
       <div class="text">
         <div class="label">Setup guide</div>

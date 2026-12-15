@@ -7,6 +7,7 @@ mod commands;
 mod controller;
 mod engine;
 mod events;
+mod field_text;
 mod hotkeys;
 mod insert;
 mod state;
@@ -79,6 +80,7 @@ pub fn run() {
             st.hotkeys.spawn_listener(move |a| c.send(Msg::Hotkey(a)));
 
             sync_autostart(&handle, st.settings().launch_at_login);
+            st.warm_up_field_reader();
             if std::env::args().any(|a| a == TOGGLE_ARG) {
                 st.controller.send(Msg::Toggle);
             }

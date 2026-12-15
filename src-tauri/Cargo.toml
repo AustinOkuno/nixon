@@ -35,6 +35,11 @@ tauri-build = "2.8.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11 = { version = "2", features = ["xlib"] }
+zbus = { version = "5.19.0", default-features = false, features = ["blocking-api", "async-io"] }
+
+[target.'cfg(windows)'.dependencies]
+# Default features: with them off the crate does not compile (0.26 feature gating gaps).
+uiautomation = "0.26.0"
 
 [dev-dependencies]
 tempfile = "3.27.0"

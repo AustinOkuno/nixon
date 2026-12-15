@@ -125,12 +125,8 @@ impl Engine {
             return Ok(None);
         }
         let mut prompt = dictionary::vocabulary_hint(&self.dictionary);
-        if let Some(names) = ctx
-            .nearby_text
-            .as_deref()
-            .map(proper_nouns)
-            .filter(|n| !n.is_empty())
-        {
+        let names = context_names(ctx);
+        if !names.is_empty() {
             if !prompt.is_empty() {
                 prompt.push_str(", ");
             }
@@ -295,6 +291,62 @@ pub fn proper_nouns(text: &str) -> String {
         prev_end_of_sentence = w.ends_with(['.', '!', '?', ':']);
     }
     seen.join(", ")
+}
+
+/// Words in window titles that are capitalized but are not names.
+const TITLE_STOPWORDS: &[&str] = &[
+    "re", "fw", "fwd", "inbox", "new", "untitled", "document", "draft", "home", "chat", "message",
+    "messages", "settings", "the", "a", "an", "and", "of", "for", "to", "in", "on", "with",
+];
+
+/// Names from the window title ("Priya Sharma | Tauri roadmap - Slack" → Priya, Sharma, Tauri).
+/// The last " - " part is usually the app's own name, so it is skipped. Max 10.
+fn title_names(title: &str) -> Vec<String> {
+    let title = [" | ", " — ", " – ", " · "]
+        .iter()
+        .fold(title.to_string(), |t, sep| t.replace(sep, " - "));
+    let mut parts: Vec<&str> = title
+        .split(" - ")
+        .filter(|p| !p.trim().is_empty())
+        .collect();
+    if parts.len() > 1 {
+        parts.pop();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for w in parts.iter().flat_map(|p| p.split_whitespace()) {
+        let core = w.trim_matches(|c: char| !c.is_alphanumeric());
+        let name_like = core.chars().count() > 1
+            && core.chars().next().is_some_and(char::is_uppercase)
+            && core.chars().all(char::is_alphanumeric)
+            && !TITLE_STOPWORDS.contains(&core.to_lowercase().as_str());
+        if name_like && !out.iter().any(|o| o == core) {
+            out.push(core.to_string());
+            if out.len() >= 10 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// STT prompt names: proper nouns from nearby text, then from the window title.
+fn context_names(ctx: &AppContext) -> String {
+    let nearby = ctx
+        .nearby_text
+        .as_deref()
+        .map(proper_nouns)
+        .unwrap_or_default();
+    let mut names: Vec<String> = nearby
+        .split(", ")
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .collect();
+    for n in title_names(&ctx.window_title) {
+        if !names.contains(&n) {
+            names.push(n);
+        }
+    }
+    names.join(", ")
 }
 
 #[cfg(test)]
@@ -498,6 +550,52 @@ mod tests {
             .unwrap();
         assert!(!o.used_llm);
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    /// Records the STT prompt it was given.
+    struct PromptStt(Arc<Mutex<Vec<String>>>);
+    impl Transcriber for PromptStt {
+        fn transcribe(&self, _: &AudioClip, o: &SttOptions) -> Result<Transcript> {
+            self.0.lock().unwrap().push(o.prompt.clone());
+            Ok(Transcript {
+                text: "hi".into(),
+                language: None,
+            })
+        }
+    }
+
+    fn stt_prompt(ctx: AppContext) -> String {
+        let seen = Arc::new(Mutex::new(vec![]));
+        let mut e = engine("", Arc::new(NoLlm));
+        e.stt = Arc::new(PromptStt(seen.clone()));
+        e.finish_dictation(e.begin(Mode::PushToTalk, ctx), &speech())
+            .unwrap();
+        let p = seen.lock().unwrap()[0].clone();
+        p
+    }
+
+    #[test]
+    fn stt_prompt_uses_window_title_names() {
+        let p = stt_prompt(AppContext {
+            process: "slack".into(),
+            window_title: "Priya Sharma | Tauri roadmap - Slack".into(),
+            nearby_text: None,
+        });
+        assert_eq!(p, "Priya, Sharma, Tauri");
+
+        let p = stt_prompt(AppContext {
+            window_title: "Inbox - austin@example.com - Mozilla Thunderbird".into(),
+            ..Default::default()
+        });
+        assert_eq!(p, "", "generic title words and the app name are not names");
+
+        // nearby text first, title names added without repeats
+        let p = stt_prompt(AppContext {
+            window_title: "Re: Okuno budget - Outlook".into(),
+            nearby_text: Some("Thanks, see you Okuno and Priya.".into()),
+            ..Default::default()
+        });
+        assert_eq!(p, "Okuno, Priya");
     }
 
     #[test]

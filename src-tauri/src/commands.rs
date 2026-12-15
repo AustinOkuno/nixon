@@ -20,7 +20,7 @@ use tauri_plugin_autostart::ManagerExt;
 
 use crate::events::{self, ModelProgress};
 use crate::state::AppState;
-use crate::{audio_capture, controller, engine, hotkeys, insert, windows};
+use crate::{audio_capture, controller, engine, field_text, hotkeys, insert, windows};
 
 type CmdResult<T> = Result<T, String>;
 
@@ -49,6 +49,7 @@ pub fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings)
         .map_err(err)?;
     let old = std::mem::replace(&mut *state.settings.write().unwrap(), settings.clone());
     state.rebuild_engine();
+    state.warm_up_field_reader();
     if old.launch_at_login != settings.launch_at_login {
         let al = app.autolaunch();
         let r = if settings.launch_at_login {
@@ -288,6 +289,9 @@ pub async fn system_check(app: AppHandle) -> CmdResult<SystemCheck> {
         }
         let path = engine::model_path(&st.paths.models, &settings);
         let microphone_ok = audio_capture::has_microphone();
+        if settings.read_nearby_text || settings.learn_from_edits {
+            notes.extend(field_text::system_note());
+        }
         if !microphone_ok {
             notes.push("No microphone found.".into());
         }
