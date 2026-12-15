@@ -79,7 +79,7 @@ pub enum PillPosition {
 #[serde(default)]
 pub struct SttSettings {
     pub provider: SttProvider,
-    /// Local model file name inside the models dir, e.g. "ggml-base.en.bin".
+    /// Local model file name inside the models dir, e.g. "ggml-base.bin" (multilingual, auto-detects language).
     pub local_model: String,
     /// OpenAI-compatible transcription endpoint (Groq, OpenAI, a local faster-whisper server...).
     pub cloud_url: String,
@@ -92,7 +92,7 @@ impl Default for SttSettings {
     fn default() -> Self {
         Self {
             provider: SttProvider::Local,
-            local_model: "ggml-base.en.bin".into(),
+            local_model: "ggml-base.bin".into(),
             cloud_url: "https://api.groq.com/openai/v1/audio/transcriptions".into(),
             cloud_model: "whisper-large-v3-turbo".into(),
             cloud_api_key: String::new(),
