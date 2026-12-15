@@ -30,6 +30,7 @@ src/                Svelte UI: main window (index.html) and pill (pill.html)
 | `list_history` | `query?: string, limit: number, offset: number` | `HistoryEntry[]` |
 | `delete_history` | `id` | `()` |
 | `clear_history` | – | `()` |
+| `update_history` | `id, cleaned` | `()` (user fixed a dictation; learns dictionary words from the diff) |
 | `copy_text` | `text` | `()` |
 | `reinsert` | `text` | `()` (hides main window, waits, inserts into the app focused before) |
 | `list_dictionary` / `upsert_dictionary(entry)` / `delete_dictionary(id)` | | `DictEntry[]` / `id` / `()` |
@@ -37,7 +38,7 @@ src/                Svelte UI: main window (index.html) and pill (pill.html)
 | `get_stats` | – | `Stats` |
 | `list_microphones` | – | `string[]` |
 | `system_check` | – | `SystemCheck` (below) |
-| `download_model` | `name: string` | `()`; progress via `model-progress` events |
+| `download_model` | `name: string` (model name or file, see `stt::models::MODELS`) | `()`; progress via `model-progress` events |
 | `test_llm` | – | `string` (cleanup of a fixed sample, or the error) |
 
 `SystemCheck = { os: "windows"|"linux", session: "windows"|"x11"|"wayland"|"unknown",
@@ -52,3 +53,7 @@ model: { name: string, present: bool, path: string }, notes: string[] }`
 | `dictation-result` | `{ raw, text, used_llm, llm_note?, timings: {stt_ms, llm_ms, total_ms}, error? }` |
 | `model-progress` | `{ name, downloaded, total }` |
 | `history-changed` | – |
+| `settings-changed` | `Settings` |
+
+Serde note: enum values are kebab-case of the Rust names, e.g. `LlmProvider::OpenAiCompatible` is
+`"open-ai-compatible"`. `src/lib/types.ts` mirrors the Rust types by hand: change both together.

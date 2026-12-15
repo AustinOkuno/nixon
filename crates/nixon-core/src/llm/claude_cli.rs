@@ -46,8 +46,10 @@ impl ClaudeCli {
 
 impl Llm for ClaudeCli {
     fn prepare(&self, system: &str) -> Result<Box<dyn Prepared>> {
-        let mut cmd = Command::new(&self.bin);
-        cmd.args(self.args(system))
+        let (program, prefix) = resolve_program(&self.bin);
+        let mut cmd = Command::new(program);
+        cmd.args(prefix)
+            .args(self.args(system))
             // Run from the temp dir so no project CLAUDE.md is picked up.
             .current_dir(std::env::temp_dir())
             .stdin(Stdio::piped())
@@ -68,6 +70,68 @@ impl Llm for ClaudeCli {
         let stdin = child.stdin.take();
         Ok(Box::new(PreparedClaude { child, stdin }))
     }
+}
+
+/// Find how to launch the CLI. On Windows an npm install only provides `claude.cmd`, which
+/// `Command` can't run directly and which mangles multi-line arguments through cmd.exe, so we
+/// run its `cli.js` with node instead. The native installer's `claude.exe` is preferred.
+pub fn resolve_program(bin: &str) -> (std::path::PathBuf, Vec<String>) {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&path).collect();
+    let mut extra = Vec::new();
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        extra.push(std::path::PathBuf::from(home).join(".local").join("bin"));
+    }
+    resolve_with(bin, cfg!(windows), &dirs, &extra, &|p| p.is_file())
+}
+
+pub fn resolve_with(
+    bin: &str,
+    windows: bool,
+    path_dirs: &[std::path::PathBuf],
+    extra_dirs: &[std::path::PathBuf],
+    exists: &dyn Fn(&std::path::Path) -> bool,
+) -> (std::path::PathBuf, Vec<String>) {
+    use std::path::PathBuf;
+    let plain = || (PathBuf::from(bin), Vec::new());
+    let has_dir = bin.contains('/') || bin.contains('\\');
+    if !windows || std::path::Path::new(bin).extension().is_some() && !bin.ends_with(".cmd") {
+        return plain();
+    }
+    let candidates: Vec<PathBuf> = if has_dir {
+        vec![PathBuf::from(bin)]
+    } else {
+        path_dirs
+            .iter()
+            .chain(extra_dirs)
+            .map(|d| d.join(bin))
+            .collect()
+    };
+    for c in &candidates {
+        let base = c.with_extension("");
+        let exe = base.with_extension("exe");
+        if exists(&exe) {
+            return (exe, Vec::new());
+        }
+        let cmd = base.with_extension("cmd");
+        if exists(&cmd) {
+            let dir = cmd.parent().map(PathBuf::from).unwrap_or_default();
+            for js in ["cli.js", "cli.mjs"] {
+                let script = dir
+                    .join("node_modules")
+                    .join("@anthropic-ai")
+                    .join("claude-code")
+                    .join(js);
+                if exists(&script) {
+                    return (
+                        PathBuf::from("node"),
+                        vec![script.to_string_lossy().into_owned()],
+                    );
+                }
+            }
+        }
+    }
+    plain()
 }
 
 struct PreparedClaude {
@@ -180,6 +244,37 @@ mod tests {
         assert_eq!(a[i + 1], "");
         assert!(a.contains(&"--no-session-persistence".to_string()));
         assert!(a.ends_with(&["--model".to_string(), "haiku".to_string()]));
+    }
+
+    #[test]
+    fn windows_resolution() {
+        use std::path::{Path, PathBuf};
+        let npm = PathBuf::from("C:/npm");
+        let js = npm.join("node_modules/@anthropic-ai/claude-code/cli.js");
+        let files = [npm.join("claude.cmd"), js.clone()];
+        let exists = |p: &Path| files.iter().any(|f| f == p);
+        let (prog, pre) = resolve_with("claude", true, std::slice::from_ref(&npm), &[], &exists);
+        assert_eq!(prog, PathBuf::from("node"));
+        assert_eq!(pre, vec![js.to_string_lossy().into_owned()]);
+
+        let native = PathBuf::from("C:/u/.local/bin");
+        let files2 = [native.join("claude.exe")];
+        let exists2 = |p: &Path| files2.iter().any(|f| f == p);
+        let (prog, pre) = resolve_with(
+            "claude",
+            true,
+            std::slice::from_ref(&npm),
+            std::slice::from_ref(&native),
+            &exists2,
+        );
+        assert_eq!(prog, native.join("claude.exe"));
+        assert!(pre.is_empty());
+
+        // Non-Windows: untouched.
+        assert_eq!(
+            resolve_with("claude", false, &[npm], &[], &exists).0,
+            PathBuf::from("claude")
+        );
     }
 
     #[test]

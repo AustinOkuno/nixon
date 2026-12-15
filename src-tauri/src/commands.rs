@@ -20,7 +20,7 @@ use tauri_plugin_autostart::ManagerExt;
 
 use crate::events::{self, ModelProgress};
 use crate::state::AppState;
-use crate::{audio_capture, controller, engine, hotkeys, insert, pending_core, windows};
+use crate::{audio_capture, controller, engine, hotkeys, insert, windows};
 
 type CmdResult<T> = Result<T, String>;
 
@@ -112,13 +112,16 @@ pub fn update_history(
 ) -> CmdResult<()> {
     let learned = {
         let store = state.store.lock().unwrap();
-        let old = pending_core::get_history(&store, id)
+        let old = store
+            .get_history(id)
             .map_err(err)?
             .ok_or_else(|| format!("history entry {id} not found"))?;
-        pending_core::update_history_cleaned(&store, id, &cleaned).map_err(err)?;
+        if !store.update_history_cleaned(id, &cleaned).map_err(err)? {
+            return Err(format!("history entry {id} not found"));
+        }
         let mut learned = 0;
         for c in nixon_core::learn::corrections(&old.cleaned, &cleaned) {
-            match pending_core::add_learned_word(&store, &c.corrected, &c.heard) {
+            match store.add_learned_word(&c.corrected, &c.heard) {
                 Ok(_) => learned += 1,
                 Err(e) => log::error!("learning {:?}: {e}", c.corrected),
             }
@@ -398,7 +401,7 @@ pub fn download_model(app: AppHandle, name: String) -> CmdResult<()> {
         .spawn(move || {
             let mut last = Instant::now() - Duration::from_secs(1);
             let mut latest = (0, None);
-            let r = pending_core::download_model(&name, &dir, |done, total| {
+            let r = nixon_core::stt::models::download(&name, &dir, |done, total| {
                 latest = (done, total);
                 if last.elapsed() >= Duration::from_millis(100) {
                     last = Instant::now();

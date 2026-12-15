@@ -15,8 +15,6 @@ use nixon_core::stt::cloud::CloudTranscriber;
 use nixon_core::stt::{SttOptions, Transcriber, Transcript};
 use nixon_core::{Error, Result};
 
-use crate::pending_core;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SttChoice {
     Local,
@@ -132,7 +130,7 @@ pub fn build(s: &Settings, store: &Store, models_dir: &Path) -> (Engine, Vec<Str
                 notes.push(msg.clone());
                 Arc::new(Unavailable(msg))
             } else {
-                match pending_core::local_transcriber(&path) {
+                match local_transcriber(&path) {
                     Ok(t) => t,
                     Err(e) => {
                         let msg = format!("Could not load the speech model: {e}");
@@ -173,6 +171,22 @@ pub fn build(s: &Settings, store: &Store, models_dir: &Path) -> (Engine, Vec<Str
         },
         notes,
     )
+}
+
+/// In-process whisper.cpp transcriber for a local model file.
+#[cfg(feature = "local-whisper")]
+fn local_transcriber(model_path: &Path) -> nixon_core::Result<Arc<dyn Transcriber>> {
+    Ok(Arc::new(nixon_core::stt::whisper::WhisperTranscriber::new(
+        model_path,
+    )?))
+}
+
+#[cfg(not(feature = "local-whisper"))]
+fn local_transcriber(model_path: &Path) -> nixon_core::Result<Arc<dyn Transcriber>> {
+    Err(nixon_core::Error::Stt(format!(
+        "this build has no local whisper (model {}); rebuild with --features local-whisper or use cloud STT",
+        model_path.display()
+    )))
 }
 
 #[cfg(test)]

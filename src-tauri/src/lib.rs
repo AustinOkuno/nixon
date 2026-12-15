@@ -9,7 +9,6 @@ mod engine;
 mod events;
 mod hotkeys;
 mod insert;
-mod pending_core;
 mod state;
 mod tray;
 mod windows;

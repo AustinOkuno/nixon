@@ -10,3 +10,10 @@ Numbered so every 10th can be a cut pass. Format: `N. conclusion — criterion �
    timeout — ✅.
 3. Rules-based cleanup always runs and is the fallback when the LLM is slow, missing, or "answers"
    the transcript — criterion: pipeline tests for LLM error / rules-only / guard rejection — ✅.
+4. Fan out five agents (text, storage, audio/STT, OS shell, UI) in separate git worktrees with
+   disjoint file ownership — criterion: each branch green on its own, merged tree green —
+   ✅ 114 core + 38 shell Rust tests, 37 UI tests, clippy -D warnings, svelte-check clean.
+5. Wire the shell's pending core stubs (whisper, model download, history edit, learned words)
+   directly and delete the stub module — criterion: no `pending_core` left, tests green — ✅.
+6. Windows `claude.cmd` can't be spawned by Rust `Command` — resolve `claude.exe` or run the npm
+   package's cli.js through node — criterion: unit test of resolution table — ✅.
