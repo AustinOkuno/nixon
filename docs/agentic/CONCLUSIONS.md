@@ -30,3 +30,10 @@ Numbered so every 10th can be a cut pass. Format: `N. conclusion — criterion �
    and what to try by hand — persist STT/LLM/total timings per dictation (schema v3) and show them
    in History; write README with manual checks; build a .deb locally since CI is blocked —
    criterion: store round-trip test, `npm run check`, `tauri build` produces .deb/.AppImage — ✅.
+10. **Cut pass.** Scripted scan for pub items with no production callers (Rust: references outside
+    `mod tests`; TS: exports referenced nowhere else). Removed `Store::history_since`,
+    `prune_history{,_before}` (no retention setting uses them), the shell's duplicate `local_day`
+    (core has `stats::today_local_days`), TS `chordFromEvent` (test-only); moved a command that sat
+    after the test module. Reviewed `cleanup/rules.rs` (1.1k code lines): kept, it is the only
+    cleanup in local-only mode and when Claude times out; every stage is covered by tests —
+    criterion: net-negative lines, all suites green — ✅ (−83 lines; 172 Rust + 34 UI tests).

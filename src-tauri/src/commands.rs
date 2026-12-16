@@ -226,19 +226,11 @@ pub fn get_stats(state: State<AppState>) -> CmdResult<Stats> {
         .list_history(None, u32::MAX, 0)
         .map_err(err)?;
     let offset_min = chrono::Local::now().offset().local_minus_utc() / 60;
-    let now_s = chrono::Utc::now().timestamp();
-    Ok(stats::compute(
-        &history,
-        local_day(now_s, offset_min),
-        offset_min,
-    ))
+    let today = stats::today_local_days(chrono::Utc::now().timestamp_millis(), offset_min);
+    Ok(stats::compute(&history, today, offset_min))
 }
 
 /// Days since the Unix epoch in local time.
-pub fn local_day(unix_secs: i64, utc_offset_minutes: i32) -> i64 {
-    (unix_secs + utc_offset_minutes as i64 * 60).div_euclid(86_400)
-}
-
 #[tauri::command]
 pub async fn list_microphones() -> CmdResult<Vec<String>> {
     blocking(audio_capture::list_microphones).await
@@ -451,17 +443,15 @@ pub async fn download_model(app: AppHandle, name: String) -> CmdResult<()> {
     .await?
 }
 
+/// The UI is recording a new hotkey: stop the global listener from starting dictation.
+#[tauri::command]
+pub fn set_hotkey_capture(state: State<AppState>, active: bool) {
+    state.hotkeys.set_capturing(active);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn local_day_handles_offsets() {
-        assert_eq!(local_day(0, 0), 0);
-        assert_eq!(local_day(86_399, 0), 0);
-        assert_eq!(local_day(86_399, 60), 1, "UTC+1 crosses midnight");
-        assert_eq!(local_day(3_600, -120), -1, "UTC-2 is still yesterday");
-    }
 
     #[test]
     fn version_parsing() {
@@ -501,10 +491,4 @@ mod tests {
         assert_eq!(v["model"]["present"], false);
         assert_eq!(v["session"], "x11");
     }
-}
-
-/// The UI is recording a new hotkey: stop the global listener from starting dictation.
-#[tauri::command]
-pub fn set_hotkey_capture(state: State<AppState>, active: bool) {
-    state.hotkeys.set_capturing(active);
 }

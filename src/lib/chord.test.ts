@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ChordRecorder, chordFromEvent, formatChord, keyName, type KeyLike } from "./chord";
+import { ChordRecorder, formatChord, keyName, type KeyLike } from "./chord";
 
 const ev = (code: string, mods: Partial<KeyLike> = {}): KeyLike => ({
   code,
@@ -51,18 +51,6 @@ describe("formatChord", () => {
   it("dedupes and returns empty for nothing", () => {
     expect(formatChord(["Ctrl", "Ctrl"])).toBe("Ctrl");
     expect(formatChord([])).toBe("");
-  });
-});
-
-describe("chordFromEvent", () => {
-  it("combines held modifier flags with the pressed key", () => {
-    expect(chordFromEvent(ev("KeyD", { ctrlKey: true, shiftKey: true }))).toBe("Ctrl+Shift+D");
-  });
-  it("supports modifier-only chords", () => {
-    expect(chordFromEvent(ev("MetaLeft", { ctrlKey: true, metaKey: true }))).toBe("Ctrl+Meta");
-  });
-  it("returns null for unsupported keys", () => {
-    expect(chordFromEvent(ev("Tab", { ctrlKey: true }))).toBeNull();
   });
 });
 

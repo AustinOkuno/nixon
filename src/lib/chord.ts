@@ -74,19 +74,6 @@ export function formatChord(keys: Iterable<string>): string {
   return [...mods, ...rest].join("+");
 }
 
-/** Chord for a single keydown: modifier flags plus the key itself. */
-export function chordFromEvent(e: KeyLike): string | null {
-  const name = keyName(e);
-  if (!name) return null;
-  const keys: string[] = [];
-  if (e.ctrlKey) keys.push("Ctrl");
-  if (e.altKey) keys.push("Alt");
-  if (e.shiftKey) keys.push("Shift");
-  if (e.metaKey) keys.push("Meta");
-  keys.push(name);
-  return formatChord(keys);
-}
-
 /**
  * Records a chord from a sequence of keydown/keyup events. Every key pressed while at least
  * one key is held joins the chord; the chord is final when all keys are released. This allows

@@ -41,7 +41,6 @@ pub struct HistoryEntry {
     pub used_llm: bool,
 }
 
-const DAY_MS: i64 = 86_400_000;
 
 type Migration = fn(&Transaction) -> Result<()>;
 
@@ -370,16 +369,6 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// Entries with `created_at >= since_ms`, oldest first (input for `stats::compute`).
-    pub fn history_since(&self, since_ms: i64) -> Result<Vec<HistoryEntry>> {
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT {HISTORY_COLS} FROM history h WHERE h.created_at >= ?1
-             ORDER BY h.created_at, h.id"
-        ))?;
-        let rows = stmt.query_map([since_ms], history_from_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
     /// Deletes the entry and its retained audio file, if any.
     pub fn delete_history(&self, id: i64) -> Result<()> {
         self.delete_history_where("id = ?1", id)?;
@@ -390,17 +379,6 @@ impl Store {
     pub fn clear_history(&self) -> Result<()> {
         self.delete_history_where("?1 IS NOT NULL", 0)?;
         Ok(())
-    }
-
-    /// Delete entries older than `keep_days` days (and their audio). Returns rows removed.
-    pub fn prune_history(&self, keep_days: u32) -> Result<usize> {
-        let cutoff = chrono::Utc::now().timestamp_millis() - i64::from(keep_days) * DAY_MS;
-        self.prune_history_before(cutoff)
-    }
-
-    /// Delete entries created before `cutoff_ms` (and their audio). Returns rows removed.
-    pub fn prune_history_before(&self, cutoff_ms: i64) -> Result<usize> {
-        self.delete_history_where("created_at < ?1", cutoff_ms)
     }
 
     fn delete_history_where(&self, cond: &str, arg: i64) -> Result<usize> {
@@ -798,23 +776,6 @@ mod tests {
     }
 
     #[test]
-    fn history_since_and_prune() {
-        let s = store();
-        let now = chrono::Utc::now().timestamp_millis();
-        s.add_history(&entry(now - 10 * DAY_MS, "a", "old"))
-            .unwrap();
-        s.add_history(&entry(now - DAY_MS, "a", "recent")).unwrap();
-        s.add_history(&entry(now, "a", "new")).unwrap();
-        assert_eq!(
-            texts(&s.history_since(now - 2 * DAY_MS).unwrap()),
-            ["recent", "new"]
-        );
-        assert_eq!(s.prune_history(7).unwrap(), 1);
-        assert_eq!(texts(&s.history_since(0).unwrap()), ["recent", "new"]);
-        assert!(s.list_history(Some("old"), 10, 0).unwrap().is_empty());
-    }
-
-    #[test]
     fn deleting_history_removes_retained_audio() {
         let dir = tempfile::tempdir().unwrap();
         let wav = |n: &str| {
@@ -822,7 +783,7 @@ mod tests {
             std::fs::write(&p, b"RIFF").unwrap();
             p
         };
-        let (a, b, c) = (wav("a.wav"), wav("b.wav"), wav("c.wav"));
+        let (a, b) = (wav("a.wav"), wav("b.wav"));
         let s = store();
         let with_audio = |t: i64, p: &Path| {
             let mut e = entry(t, "a", "x");
@@ -831,15 +792,12 @@ mod tests {
         };
         let ida = with_audio(1, &a);
         with_audio(2, &b);
-        with_audio(i64::MAX / 2, &c);
         s.add_history(&entry(3, "a", "no audio")).unwrap();
 
         s.delete_history(ida).unwrap();
         assert!(!a.exists() && b.exists());
-        assert_eq!(s.prune_history_before(100).unwrap(), 2);
-        assert!(!b.exists() && c.exists());
         s.clear_history().unwrap();
-        assert!(!c.exists());
+        assert!(!b.exists());
         assert!(s.list_history(None, 10, 0).unwrap().is_empty());
     }
 
