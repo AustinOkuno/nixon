@@ -2,14 +2,28 @@
 
 _Updated by the orchestrator before it stops. The next orchestrator starts here._
 
-## State
-- All modules implemented and merged (see CONCLUSIONS 1-6). Rust: 114 core + 38 shell tests;
-  UI: 37 vitest tests. Nothing has run on real Windows/Mint hardware yet; CI builds installers.
+## State (after conclusion 10)
+- Every MAIN FEATURE in docs/SPEC.md is implemented: push-to-talk / hands-free / command mode,
+  local Whisper + cloud STT, Claude CLI / Ollama / rules cleanup with guard, context + styles,
+  nearby text (UIA / AT-SPI), dictionary + learning from edits, snippets, developer mode,
+  whisper mode, history (with latency), stats, settings, privacy modes, onboarding.
+- Tests: 172 Rust (122 core + 50 shell), 34 UI. Windows shell cross-clippy clean (mingw).
+- A Linux .deb built from this tree is in the project files (`builds/`); runs on Mint 22+.
+- Nothing has run on real Windows/Mint hardware or with a real Whisper model or a signed-in
+  `claude` (none possible in the dev container).
 
-## Next (in priority order)
-1. Get CI green on windows-latest (first real Windows compile of src-tauri and whisper-rs).
-2. Latency: measure `Outcome.timings` on real hardware; consider a warm `claude` process
-   (stream-json) if spawn-at-keydown is not enough.
-3. Correction learning beyond the History editor (read the focused field after insertion via
-   UI Automation on Windows / AT-SPI on Linux).
-4. Conclusion 10 is a cut pass.
+## Blocked on Austin
+- PR 1 can't get CI: GitHub Actions refused to start jobs for billing on the private repo.
+  Austin chose "make the repo public" but repo-settings writes are blocked for the agent; he
+  needs to flip visibility himself. Then re-run CI (`gh api -X POST
+  repos/AustinOkuno/nixon/actions/runs/<id>/rerun`), fix any Windows-only compile issues
+  (first real MSVC + whisper-rs build), merge PR 1.
+- Feedback from the README "Manual checks" on his machines.
+
+## Next ideas (only once there is hardware feedback)
+1. Latency: if History shows Claude > ~1.5 s, consider a warm `claude` stream-json session or
+   inserting the rules result first for very short utterances.
+2. Cinnamon Super-key menu after Ctrl+Super (no mask key on Linux) — maybe default Linux chord
+   to Ctrl+Alt+Space if it bites.
+3. GPU whisper (`whisper-vulkan`) as an opt-in build for larger models.
+4. Conclusion 20 is the next cut pass.
