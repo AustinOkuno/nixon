@@ -1,0 +1,47 @@
+[package]
+name = "nixon"
+description = "Nixon: push-to-talk AI dictation (Tauri shell)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "nixon_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+default = ["local-whisper"]
+local-whisper = ["nixon-core/local-whisper"]
+
+[dependencies]
+nixon-core = { path = "../crates/nixon-core" }
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+tauri = { version = "2.13.1", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2.5.5"
+tauri-plugin-autostart = "2.7.0"
+rdev = "0.5.3"
+cpal = "0.18.2"
+arboard = { version = "3.7.0", default-features = false }
+enigo = "0.6.1"
+dirs = "7.0.0"
+env_logger = "0.11.13"
+active-win-pos-rs = "0.11.0"
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+
+[build-dependencies]
+tauri-build = "2.8.1"
+
+[target.'cfg(windows)'.dependencies]
+# Same major as tauri's, so `WebviewWindow::hwnd()` is the same HWND type.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+# Default features: with them off the crate does not compile (0.26 feature gating gaps).
+uiautomation = "0.26.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11 = { version = "2", features = ["xlib"] }
+zbus = { version = "5.19.0", default-features = false, features = ["blocking-api", "async-io"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
