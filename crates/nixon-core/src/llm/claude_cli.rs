@@ -250,7 +250,11 @@ mod tests {
     fn windows_resolution() {
         use std::path::{Path, PathBuf};
         let npm = PathBuf::from("C:/npm");
-        let js = npm.join("node_modules/@anthropic-ai/claude-code/cli.js");
+        let js = npm
+            .join("node_modules")
+            .join("@anthropic-ai")
+            .join("claude-code")
+            .join("cli.js");
         let files = [npm.join("claude.cmd"), js.clone()];
         let exists = |p: &Path| files.iter().any(|f| f == p);
         let (prog, pre) = resolve_with("claude", true, std::slice::from_ref(&npm), &[], &exists);
