@@ -263,6 +263,10 @@ impl Outcome {
             words: self.text.split_whitespace().count() as u32,
             kind: kind.into(),
             audio_path: None,
+            stt_ms: self.timings.stt_ms,
+            llm_ms: self.timings.llm_ms,
+            total_ms: self.timings.total_ms,
+            used_llm: self.used_llm,
         }
     }
 }

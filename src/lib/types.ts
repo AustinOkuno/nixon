@@ -97,6 +97,10 @@ export interface HistoryEntry {
   words: number;
   kind: "dictation" | "command" | (string & {});
   audio_path: string | null;
+  stt_ms: number;
+  llm_ms: number;
+  total_ms: number;
+  used_llm: boolean;
 }
 
 export interface Stats {

@@ -26,3 +26,7 @@ Numbered so every 10th can be a cut pass. Format: `N. conclusion — criterion �
    modifier-only chords confirm after 200 ms, terminal copy Ctrl+Shift+C, no stale PRIMARY,
    toggle-session tap stops, hotkeys suspended while rebinding, snippets before dictionary,
    kebab-case history categories).
+9. Latency must be measurable on Austin's machines, and the README must tell him how to install
+   and what to try by hand — persist STT/LLM/total timings per dictation (schema v3) and show them
+   in History; write README with manual checks; build a .deb locally since CI is blocked —
+   criterion: store round-trip test, `npm run check`, `tauri build` produces .deb/.AppImage — ✅.

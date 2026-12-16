@@ -67,6 +67,10 @@ function sampleHistory(now: number): HistoryEntry[] {
       words,
       duration_ms: Math.round((words / 150) * 60_000) + 600,
       audio_path: null,
+      stt_ms: 280 + (i % 3) * 60,
+      llm_ms: i % 4 === 3 ? 0 : 900 + (i % 5) * 120,
+      total_ms: 340 + (i % 3) * 60 + (i % 4 === 3 ? 0 : 900 + (i % 5) * 120),
+      used_llm: i % 4 !== 3,
     };
   });
 }

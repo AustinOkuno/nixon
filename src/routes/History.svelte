@@ -166,7 +166,8 @@
                 </div>
                 <div class="actions">
                   <span class="faint small grow">
-                    {category(h.category)} · {h.words} words · {(h.duration_ms / 1000).toFixed(1)} s
+                    {category(h.category)} · {h.words} words · {(h.duration_ms / 1000).toFixed(1)} s spoken{#if h.total_ms || h.stt_ms}
+                    · speech {h.stt_ms} ms · {h.used_llm ? `Claude ${h.llm_ms} ms` : "rules cleanup"}{/if}
                   </span>
                   {#if editing === h.id}
                     <button class="btn sm" type="button" onclick={() => (editing = null)}>Cancel</button>

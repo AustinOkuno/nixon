@@ -29,6 +29,16 @@ pub struct HistoryEntry {
     pub kind: String,
     /// Path of the stored WAV when audio retention is on.
     pub audio_path: Option<String>,
+    /// Latency breakdown (key release → text), so slow steps are visible in History.
+    #[serde(default)]
+    pub stt_ms: u64,
+    #[serde(default)]
+    pub llm_ms: u64,
+    #[serde(default)]
+    pub total_ms: u64,
+    /// False when the rules cleanup was inserted (LLM off, slow or rejected).
+    #[serde(default)]
+    pub used_llm: bool,
 }
 
 const DAY_MS: i64 = 86_400_000;
@@ -36,7 +46,21 @@ const DAY_MS: i64 = 86_400_000;
 type Migration = fn(&Transaction) -> Result<()>;
 
 /// Index i upgrades the schema from user_version i to i + 1.
-const MIGRATIONS: &[Migration] = &[migrate_v1_tables, migrate_v2_history_fts];
+const MIGRATIONS: &[Migration] = &[
+    migrate_v1_tables,
+    migrate_v2_history_fts,
+    migrate_v3_timings,
+];
+
+fn migrate_v3_timings(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE history ADD COLUMN stt_ms INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE history ADD COLUMN llm_ms INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE history ADD COLUMN total_ms INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE history ADD COLUMN used_llm INTEGER NOT NULL DEFAULT 0;",
+    )?;
+    Ok(())
+}
 
 fn migrate_v1_tables(tx: &Transaction) -> Result<()> {
     tx.execute_batch(
@@ -161,7 +185,7 @@ fn like_pattern(input: &str) -> String {
 }
 
 const HISTORY_COLS: &str =
-    "h.id, h.created_at, h.raw, h.cleaned, h.app, h.category, h.duration_ms, h.words, h.kind, h.audio_path";
+    "h.id, h.created_at, h.raw, h.cleaned, h.app, h.category, h.duration_ms, h.words, h.kind, h.audio_path, h.stt_ms, h.llm_ms, h.total_ms, h.used_llm";
 
 fn history_from_row(r: &Row) -> rusqlite::Result<HistoryEntry> {
     Ok(HistoryEntry {
@@ -175,6 +199,10 @@ fn history_from_row(r: &Row) -> rusqlite::Result<HistoryEntry> {
         words: r.get::<_, i64>(7)?.clamp(0, u32::MAX as i64) as u32,
         kind: r.get(8)?,
         audio_path: r.get(9)?,
+        stt_ms: r.get::<_, i64>(10)?.max(0) as u64,
+        llm_ms: r.get::<_, i64>(11)?.max(0) as u64,
+        total_ms: r.get::<_, i64>(12)?.max(0) as u64,
+        used_llm: r.get(13)?,
     })
 }
 
@@ -261,8 +289,9 @@ impl Store {
     pub fn add_history(&self, e: &HistoryEntry) -> Result<i64> {
         self.conn.execute(
             "INSERT INTO history
-                 (created_at, raw, cleaned, app, category, duration_ms, words, kind, audio_path)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 (created_at, raw, cleaned, app, category, duration_ms, words, kind, audio_path,
+                  stt_ms, llm_ms, total_ms, used_llm)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 e.created_at,
                 e.raw,
@@ -272,7 +301,11 @@ impl Store {
                 e.duration_ms as i64,
                 e.words,
                 e.kind,
-                e.audio_path
+                e.audio_path,
+                e.stt_ms as i64,
+                e.llm_ms as i64,
+                e.total_ms as i64,
+                e.used_llm
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -562,6 +595,22 @@ mod tests {
             kind: "dictation".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn timings_roundtrip() {
+        let s = store();
+        let mut e = entry(1, "a", "A.");
+        e.stt_ms = 310;
+        e.llm_ms = 900;
+        e.total_ms = 1250;
+        e.used_llm = true;
+        let id = s.add_history(&e).unwrap();
+        let back = s.get_history(id).unwrap().unwrap();
+        assert_eq!(
+            (back.stt_ms, back.llm_ms, back.total_ms, back.used_llm),
+            (310, 900, 1250, true)
+        );
     }
 
     fn texts(v: &[HistoryEntry]) -> Vec<&str> {
