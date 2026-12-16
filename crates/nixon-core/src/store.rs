@@ -41,7 +41,6 @@ pub struct HistoryEntry {
     pub used_llm: bool,
 }
 
-
 type Migration = fn(&Transaction) -> Result<()>;
 
 /// Index i upgrades the schema from user_version i to i + 1.
