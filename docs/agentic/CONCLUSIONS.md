@@ -37,3 +37,8 @@ Numbered so every 10th can be a cut pass. Format: `N. conclusion — criterion �
     after the test module. Reviewed `cleanup/rules.rs` (1.1k code lines): kept, it is the only
     cleanup in local-only mode and when Claude times out; every stage is covered by tests —
     criterion: net-negative lines, all suites green — ✅ (−83 lines; 172 Rust + 34 UI tests).
+11. Austin: the Linux CI build quit during onboarding and now won't open at all. Cause: whisper.cpp
+    compiled with -march=native on an AVX-512 runner → SIGILL when the downloaded model loads,
+    which also happens at every startup — set GGML_NATIVE=OFF for all builds, bump CI caches, add a
+    crash marker so a model load that kills the process is skipped on the next launch — criterion:
+    CMakeCache shows GGML_NATIVE=OFF, no ggml AVX-512 code in the binary, crash-marker unit test — ✅.

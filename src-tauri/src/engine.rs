@@ -197,9 +197,32 @@ fn cached_local(
         }
     }
     *cache = None; // drop the old model before loading the next one
-    let t = load(path)?;
+
+    // whisper.cpp can kill the process outright (e.g. SIGILL on a CPU without the SIMD
+    // instructions it was built for). A marker written before loading and removed after lets
+    // the next launch notice that and start without the model instead of crashing forever.
+    let marker = crash_marker(path);
+    let stamp = format!("{id:?}");
+    if std::fs::read_to_string(&marker).is_ok_and(|m| m == stamp) {
+        return Err(nixon_core::Error::Stt(format!(
+            "Loading the speech model {} crashed Nixon last time, so it was skipped. \
+             Pick another model in Settings, or delete {} to try again.",
+            path.display(),
+            marker.display()
+        )));
+    }
+    let _ = std::fs::write(&marker, &stamp);
+    let loaded = load(path);
+    let _ = std::fs::remove_file(&marker);
+    let t = loaded?;
     *cache = Some((path.to_path_buf(), id, t.clone()));
     Ok(t)
+}
+
+fn crash_marker(model: &Path) -> PathBuf {
+    let mut name = model.file_name().unwrap_or_default().to_os_string();
+    name.push(".loading");
+    model.with_file_name(name)
 }
 
 /// In-process whisper.cpp transcriber for a local model file.
@@ -289,6 +312,29 @@ mod tests {
         std::fs::write(&other, b"other model").unwrap();
         cached_local(&other, load).unwrap();
         assert_eq!(loads.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn model_that_crashed_last_time_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ggml-crash.bin");
+        std::fs::write(&path, b"model").unwrap();
+        // Simulate a load that killed the process: marker left behind for this exact file.
+        std::fs::write(crash_marker(&path), format!("{:?}", file_id(&path))).unwrap();
+        let called = std::sync::atomic::AtomicBool::new(false);
+        let load = |_: &Path| -> nixon_core::Result<Arc<dyn Transcriber>> {
+            called.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(Arc::new(Unavailable("fake".into())))
+        };
+        let e = cached_local(&path, load).err().unwrap();
+        assert!(e.to_string().contains("crashed"));
+        assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
+
+        // A re-downloaded (changed) file is tried again, and a clean load removes the marker.
+        std::fs::write(&path, b"model v2!").unwrap();
+        cached_local(&path, load).unwrap();
+        assert!(called.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!crash_marker(&path).exists());
     }
 
     #[test]
