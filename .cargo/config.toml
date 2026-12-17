@@ -1,0 +1,5 @@
+[env]
+# whisper.cpp defaults to -march=native, so a build made on a CI runner with AVX-512 crashes
+# (SIGILL) on most desktop CPUs as soon as the speech model loads. Build for a portable
+# x86-64 baseline instead (AVX2/FMA/F16C, i.e. Intel Haswell / AMD Zen and newer).
+GGML_NATIVE = "OFF"

@@ -58,3 +58,10 @@ actionable; delete ones that stop being true.
   x86_64-pc-windows-gnu --all-targets -- -D warnings` (mingw installed; whisper-rs can't cross-build).
 - GitHub Actions on this private repo can be blocked by account billing ("recent account payments
   have failed"): the check runs fail in seconds with no steps. Check annotations, not logs.
+- **whisper.cpp builds with `-march=native` by default (GGML_NATIVE=ON).** CI runners have
+  AVX-512, so CI installers died with SIGILL on Austin's Mint box as soon as the model loaded,
+  and then on every launch (the engine loads the model at startup). `.cargo/config.toml` sets
+  `GGML_NATIVE=OFF`; check with `grep GGML_NATIVE target/release/build/whisper-rs-sys-*/out/build/CMakeCache.txt`.
+  The remaining `%zmm` code in the binary is aws-lc / crc32fast runtime dispatch, which is safe.
+- Anything native that can kill the process at startup needs a crash marker (see
+  `engine::cached_local`): write before, remove after, skip next time if still there.
